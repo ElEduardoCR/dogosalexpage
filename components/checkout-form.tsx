@@ -1,191 +1,386 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
-import { ArrowLeft, Bike, Store, Banknote, CreditCard, Send, Loader2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Loader2, Send, ShieldCheck, CreditCard, Banknote } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
+import { computeTotals, formatPhone, normalizePhone } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
+import { LocationPicker, type LatLng } from "./location-picker";
+import { useMenu } from "./menu-provider";
 
-export interface CheckoutData {
-  customerName: string;
-  customerPhone: string;
-  mode: "pickup" | "delivery";
-  address?: string;
-  addressRef?: string;
-  payment: "efectivo" | "transferencia";
-  notes?: string;
+interface KnownCustomer {
+  name: string | null;
+  lastAddress: string | null;
+  lastAddressRefs: string | null;
+  lastLat: number | null;
+  lastLng: number | null;
 }
 
+const MAPS_ON = Boolean(process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY);
+
 export function CheckoutForm({
-  onSubmit,
-  onCancel,
+  onBack,
+  onPlaced,
 }: {
-  onSubmit: (data: CheckoutData) => void;
-  onCancel: () => void;
+  onBack: () => void;
+  onPlaced: (token: string, code: string) => void;
 }) {
+  const lines = useCart((s) => s.lines);
+  const mode = useCart((s) => s.mode) ?? "pickup";
   const subtotal = useCart((s) => s.subtotal());
-  const [form, setForm] = useState<CheckoutData>({
-    customerName: "",
-    customerPhone: "",
-    mode: "delivery",
-    address: "",
-    addressRef: "",
-    payment: "efectivo",
-    notes: "",
-  });
-  const [errors, setErrors] = useState<Partial<Record<keyof CheckoutData, string>>>({});
-  const [submitting, setSubmitting] = useState(false);
+  const { status } = useMenu();
+  const totals = computeTotals(subtotal, mode);
+  const needsOtp = !totals.online;
 
-  const update = <K extends keyof CheckoutData>(key: K, value: CheckoutData[K]) => {
-    setForm((f) => ({ ...f, [key]: value }));
-    setErrors((e) => ({ ...e, [key]: undefined }));
+  const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
+  const [phone, setPhone] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [code, setCode] = useState("");
+  const [devCode, setDevCode] = useState<string | null>(null);
+  const [busy, setBusy] = useState<null | "send" | "verify" | "submit">(null);
+  const [resendIn, setResendIn] = useState(0);
+
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [addressRefs, setAddressRefs] = useState("");
+  const [addressTouched, setAddressTouched] = useState(false);
+  const [pin, setPin] = useState<LatLng | null>(null);
+  const [notes, setNotes] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const normalized = normalizePhone(phone);
+  const phoneOk = Boolean(normalized);
+  const isVerified = Boolean(verifiedPhone && normalized === verifiedPhone);
+
+  const applyCustomer = (c: KnownCustomer | null) => {
+    if (!c) return;
+    if (c.name) setName((n) => n || c.name!);
+    if (c.lastAddress) {
+      setAddress((a) => a || c.lastAddress!);
+      setAddressTouched(true);
+    }
+    if (c.lastAddressRefs) setAddressRefs((r) => r || c.lastAddressRefs!);
+    if (c.lastLat != null && c.lastLng != null) setPin((p) => p ?? { lat: c.lastLat!, lng: c.lastLng! });
   };
 
-  const validate = (): boolean => {
-    const next: Partial<Record<keyof CheckoutData, string>> = {};
-    if (!form.customerName.trim()) next.customerName = "¿Cómo te llamas?";
-    if (!form.customerPhone.trim() || form.customerPhone.replace(/\D/g, "").length < 10)
-      next.customerPhone = "Necesitamos un teléfono válido";
-    if (form.mode === "delivery" && !form.address?.trim())
-      next.address = "¿A dónde te lo llevamos?";
-    setErrors(next);
-    return Object.keys(next).length === 0;
+  // ¿Ya confirmó su celular en este dispositivo?
+  useEffect(() => {
+    fetch("/api/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d: { phone: string | null; customer: KnownCustomer | null }) => {
+        if (d.phone) {
+          setVerifiedPhone(d.phone);
+          setPhone(d.phone);
+          applyCustomer(d.customer);
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = setTimeout(() => setResendIn((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
+
+  const sendCode = async () => {
+    if (!normalized) return setError("Escribe tu celular a 10 dígitos.");
+    setBusy("send");
+    setError(null);
+    try {
+      const res = await fetch("/api/otp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: normalized }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setError(d.error ?? "No se pudo enviar el código.");
+        return;
+      }
+      setOtpSent(true);
+      setCode("");
+      setDevCode(d.devCode ?? null);
+      setResendIn(45);
+    } catch {
+      setError("Sin conexión. Intenta de nuevo.");
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const verifyCode = async (value = code) => {
+    if (value.length !== 6 || !normalized) return;
+    setBusy("verify");
+    setError(null);
+    try {
+      const res = await fetch("/api/otp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: normalized, code: value }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setError(d.error ?? "Código incorrecto.");
+        return;
+      }
+      setVerifiedPhone(normalized);
+      setOtpSent(false);
+      setDevCode(null);
+      applyCustomer(d.customer);
+    } catch {
+      setError("Sin conexión. Intenta de nuevo.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const changePhone = async () => {
+    await fetch("/api/me", { method: "DELETE" }).catch(() => {});
+    setVerifiedPhone(null);
+    setPhone("");
+    setOtpSent(false);
+    setCode("");
+  };
+
+  const unlocked = !needsOtp || isVerified;
+
+  const validation = useMemo(() => {
+    if (!status.acceptingOrders) return "Estamos cerrados en este momento.";
+    if (!phoneOk) return "Escribe tu celular a 10 dígitos.";
+    if (needsOtp && !isVerified) return "Confirma tu celular con el código.";
+    if (name.trim().length < 2) return "Escribe tu nombre.";
+    if (mode === "delivery") {
+      if (MAPS_ON && !pin) return "Marca tu ubicación en el mapa.";
+      if (address.trim().length < 6) return "Escribe tu dirección (calle, número y colonia).";
+    }
+    return null;
+  }, [status.acceptingOrders, phoneOk, needsOtp, isVerified, name, mode, pin, address]);
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validate()) return;
-    setSubmitting(true);
-    // pequeño delay para que se sienta "real"
-    await new Promise((r) => setTimeout(r, 300));
-    onSubmit(form);
-    setSubmitting(false);
+    if (validation) return setError(validation);
+    setBusy("submit");
+    setError(null);
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          name,
+          phone: normalized,
+          lines: lines.map((l) => ({
+            itemId: l.itemId,
+            qty: l.qty,
+            extraIds: l.extras.map((x) => x.id),
+            notes: l.notes,
+          })),
+          address: mode === "delivery" ? address : undefined,
+          addressRefs: mode === "delivery" ? addressRefs : undefined,
+          lat: mode === "delivery" ? pin?.lat ?? null : null,
+          lng: mode === "delivery" ? pin?.lng ?? null : null,
+          notes,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        if (d.code === "PHONE_NOT_VERIFIED") setVerifiedPhone(null);
+        setError(d.error ?? "No se pudo crear el pedido.");
+        return;
+      }
+      onPlaced(d.token, d.code);
+    } catch {
+      setError("Sin conexión. Intenta de nuevo.");
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      {/* Mode */}
+    <form onSubmit={submit} className="space-y-5">
+      {/* Celular */}
       <div>
-        <Label>¿Cómo lo recibes?</Label>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          <ModeOption
-            active={form.mode === "delivery"}
-            onClick={() => update("mode", "delivery")}
-            icon={<Bike className="h-5 w-5" />}
-            label="A domicilio"
-            sublabel="Te lo llevamos"
-          />
-          <ModeOption
-            active={form.mode === "pickup"}
-            onClick={() => update("mode", "pickup")}
-            icon={<Store className="h-5 w-5" />}
-            label="Recoger"
-            sublabel="Pasas a la sucursal"
-          />
-        </div>
+        <Label>Tu celular</Label>
+        {isVerified ? (
+          <div className="mt-1.5 flex items-center justify-between rounded-2xl border-2 border-green-500/40 bg-green-50 px-4 py-3">
+            <span className="flex items-center gap-2 text-sm font-semibold text-green-800">
+              <CheckCircle2 className="h-4 w-4" />
+              {formatPhone(verifiedPhone!)} confirmado
+            </span>
+            <button type="button" onClick={changePhone} className="text-xs font-semibold text-ink-500 underline">
+              Cambiar
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="mt-1.5 flex gap-2">
+              <input
+                type="tel"
+                inputMode="numeric"
+                autoComplete="tel-national"
+                value={phone}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  setOtpSent(false);
+                  setError(null);
+                }}
+                placeholder="10 dígitos"
+                className="w-full min-w-0 rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
+              />
+              {needsOtp && (
+                <button
+                  type="button"
+                  onClick={sendCode}
+                  disabled={!phoneOk || busy === "send" || resendIn > 0}
+                  className="shrink-0 rounded-2xl bg-ink-900 px-4 text-sm font-bold text-cream disabled:opacity-40"
+                >
+                  {busy === "send" ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : otpSent ? (
+                    resendIn > 0 ? `${resendIn}s` : "Reenviar"
+                  ) : (
+                    "Enviar código"
+                  )}
+                </button>
+              )}
+            </div>
+            {needsOtp && !otpSent && (
+              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-500">
+                <ShieldCheck className="h-3.5 w-3.5 text-brand-500" />
+                Te mandamos un SMS con un código para confirmar tu pedido.
+              </p>
+            )}
+            {needsOtp && otpSent && (
+              <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mt-3">
+                <Label>Código que te llegó por SMS</Label>
+                <input
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={code}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/\D/g, "").slice(0, 6);
+                    setCode(v);
+                    if (v.length === 6) verifyCode(v);
+                  }}
+                  placeholder="••••••"
+                  className="mt-1.5 w-full rounded-2xl border-2 border-brand-400 bg-white px-4 py-3 text-center font-display text-2xl tracking-[0.5em] outline-none focus:border-brand-500"
+                />
+                {busy === "verify" && (
+                  <p className="mt-1 flex items-center gap-1 text-xs text-ink-500">
+                    <Loader2 className="h-3 w-3 animate-spin" /> Verificando…
+                  </p>
+                )}
+                {devCode && (
+                  <p className="mt-1 text-xs text-ink-400">Modo prueba (sin SMS configurado): código {devCode}</p>
+                )}
+              </motion.div>
+            )}
+          </>
+        )}
       </div>
 
-      {/* Customer */}
-      <div>
-        <Label>Tu nombre</Label>
-        <Input
-          value={form.customerName}
-          onChange={(e) => update("customerName", e.target.value)}
-          placeholder="¿Cómo te llamas?"
-          error={errors.customerName}
-        />
-      </div>
-
-      <div>
-        <Label>Tu teléfono</Label>
-        <Input
-          type="tel"
-          value={form.customerPhone}
-          onChange={(e) => update("customerPhone", e.target.value)}
-          placeholder="(639) 123 4567"
-          error={errors.customerPhone}
-        />
-      </div>
-
-      {/* Address (only if delivery) */}
-      {form.mode === "delivery" && (
-        <motion.div
-          initial={{ opacity: 0, height: 0 }}
-          animate={{ opacity: 1, height: "auto" }}
-          exit={{ opacity: 0, height: 0 }}
-          className="space-y-3 overflow-hidden"
-        >
+      {unlocked && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
           <div>
-            <Label>Dirección de entrega</Label>
-            <Input
-              value={form.address ?? ""}
-              onChange={(e) => update("address", e.target.value)}
-              placeholder="Calle, número, colonia"
-              error={errors.address}
+            <Label>Tu nombre</Label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value.slice(0, 60))}
+              autoComplete="given-name"
+              placeholder="¿A nombre de quién?"
+              className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
             />
           </div>
+
+          {mode === "delivery" && (
+            <div className="space-y-3">
+              <div>
+                <Label>Tu ubicación en el mapa</Label>
+                <LocationPicker
+                  value={pin}
+                  onChange={setPin}
+                  onAddressSuggestion={(a) => {
+                    if (!addressTouched) setAddress(a);
+                  }}
+                />
+                {MAPS_ON && (
+                  <p className="mt-1 text-xs text-ink-500">Mueve el mapa hasta que el pin quede en tu puerta.</p>
+                )}
+              </div>
+              <div>
+                <Label>Dirección escrita</Label>
+                <input
+                  value={address}
+                  onChange={(e) => {
+                    setAddress(e.target.value.slice(0, 200));
+                    setAddressTouched(true);
+                  }}
+                  autoComplete="street-address"
+                  placeholder="Calle, número y colonia"
+                  className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
+                />
+              </div>
+              <div>
+                <Label className="text-ink-400">Referencias (opcional)</Label>
+                <input
+                  value={addressRefs}
+                  onChange={(e) => setAddressRefs(e.target.value.slice(0, 200))}
+                  placeholder="Casa azul, portón negro, junto a la tienda…"
+                  className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
+                />
+              </div>
+            </div>
+          )}
+
           <div>
-            <Label className="text-ink-400">Referencia (opcional)</Label>
-            <Input
-              value={form.addressRef ?? ""}
-              onChange={(e) => update("addressRef", e.target.value)}
-              placeholder="Casa azul, junto al parque…"
+            <Label className="text-ink-400">Notas del pedido (opcional)</Label>
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value.slice(0, 300))}
+              rows={2}
+              placeholder="Algo que debamos saber"
+              className="mt-1.5 w-full resize-none rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm text-ink-900 outline-none transition-colors focus:border-brand-500"
             />
           </div>
         </motion.div>
       )}
 
-      {/* Payment */}
-      <div>
-        <Label>¿Cómo pagas?</Label>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          <ModeOption
-            active={form.payment === "efectivo"}
-            onClick={() => update("payment", "efectivo")}
-            icon={<Banknote className="h-5 w-5" />}
-            label="Efectivo"
-            sublabel="Al recibir"
-          />
-          <ModeOption
-            active={form.payment === "transferencia"}
-            onClick={() => update("payment", "transferencia")}
-            icon={<CreditCard className="h-5 w-5" />}
-            label="Transferencia"
-            sublabel="Te pasamos datos"
-          />
+      {/* Resumen */}
+      <div className="rounded-2xl border border-dashed border-brand-300 bg-brand-50/50 p-4 text-sm">
+        <Row label="Subtotal" value={formatMXN(totals.subtotal)} />
+        {mode === "delivery" && (
+          <Row label="Envío" value={totals.deliveryFee ? formatMXN(totals.deliveryFee) : "¡Gratis!"} />
+        )}
+        <div className="mt-2 flex items-end justify-between border-t border-dashed border-brand-200 pt-2">
+          <span className="font-display text-xl text-ink-900">Total</span>
+          <span className="font-display text-2xl text-brand-500">{formatMXN(totals.total)}</span>
+        </div>
+        <div className="mt-3 flex items-start gap-2 text-xs text-ink-600">
+          {totals.online ? (
+            <>
+              <CreditCard className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
+              Pedidos desde $200 se pagan en línea: Apple Pay, Google Pay o Mercado Pago.
+            </>
+          ) : (
+            <>
+              <Banknote className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
+              Pagas en efectivo {mode === "delivery" ? "al recibir" : "al recoger"}.
+            </>
+          )}
         </div>
       </div>
 
-      {/* Notes */}
-      <div>
-        <Label className="text-ink-400">Notas (opcional)</Label>
-        <textarea
-          value={form.notes ?? ""}
-          onChange={(e) => update("notes", e.target.value)}
-          rows={2}
-          placeholder="Sin cebolla, extra queso, etc."
-          className="mt-1.5 w-full resize-none rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm text-ink-900 outline-none transition-colors focus:border-brand-500"
-        />
-      </div>
+      {error && <p className="rounded-xl bg-red-50 px-3 py-2 text-sm font-medium text-red-600">{error}</p>}
 
-      {/* Summary */}
-      <div className="rounded-2xl border border-dashed border-brand-300 bg-brand-50/50 p-4">
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-ink-600">Subtotal del pedido</span>
-          <span className="font-semibold text-ink-900">{formatMXN(subtotal)}</span>
-        </div>
-        <div className="mt-1 flex items-center justify-between text-xs text-ink-500">
-          <span>Envío</span>
-          <span>Se confirma por WhatsApp</span>
-        </div>
-      </div>
-
-      {/* Actions */}
       <div className="flex gap-2">
         <button
           type="button"
-          onClick={onCancel}
+          onClick={onBack}
           className="flex items-center justify-center gap-1 rounded-full border-2 border-ink-200 bg-white px-5 py-3 text-sm font-semibold text-ink-700 transition-colors hover:bg-ink-50"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -194,15 +389,15 @@ export function CheckoutForm({
         <motion.button
           type="submit"
           whileTap={{ scale: 0.98 }}
-          disabled={submitting}
-          className="btn-primary flex-1"
+          disabled={busy === "submit" || !unlocked}
+          className={cn("btn-primary flex-1", (!unlocked || validation) && "opacity-60")}
         >
-          {submitting ? (
+          {busy === "submit" ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
             <>
               <Send className="h-4 w-4" />
-              Enviar por WhatsApp
+              {totals.online ? "Continuar al pago" : "Hacer pedido"}
             </>
           )}
         </motion.button>
@@ -211,90 +406,19 @@ export function CheckoutForm({
   );
 }
 
-function Label({
-  children,
-  className,
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
+function Row({ label, value }: { label: string; value: string }) {
   return (
-    <label
-      className={cn(
-        "block text-xs font-bold uppercase tracking-wider text-ink-700",
-        className,
-      )}
-    >
-      {children}
-    </label>
-  );
-}
-
-function Input({
-  error,
-  className,
-  ...props
-}: React.InputHTMLAttributes<HTMLInputElement> & { error?: string }) {
-  return (
-    <div>
-      <input
-        {...props}
-        className={cn(
-          "mt-1.5 w-full rounded-2xl border-2 bg-white px-4 py-3 text-sm text-ink-900 outline-none transition-colors",
-          error
-            ? "border-red-400 focus:border-red-500"
-            : "border-ink-200 focus:border-brand-500",
-          className,
-        )}
-      />
-      {error && (
-        <motion.p
-          initial={{ opacity: 0, y: -5 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mt-1 text-xs font-medium text-red-500"
-        >
-          {error}
-        </motion.p>
-      )}
+    <div className="flex items-center justify-between">
+      <span className="text-ink-600">{label}</span>
+      <span className="font-semibold text-ink-900">{value}</span>
     </div>
   );
 }
 
-function ModeOption({
-  active,
-  onClick,
-  icon,
-  label,
-  sublabel,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  sublabel: string;
-}) {
+function Label({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <motion.button
-      type="button"
-      onClick={onClick}
-      whileTap={{ scale: 0.97 }}
-      className={cn(
-        "flex flex-col items-start gap-1 rounded-2xl border-2 p-3 text-left transition-all",
-        active
-          ? "border-brand-500 bg-brand-50 text-brand-700"
-          : "border-ink-200 bg-white text-ink-700 hover:border-brand-300",
-      )}
-    >
-      <div
-        className={cn(
-          "flex h-8 w-8 items-center justify-center rounded-full",
-          active ? "bg-brand-500 text-white" : "bg-ink-100 text-ink-600",
-        )}
-      >
-        {icon}
-      </div>
-      <div className="text-sm font-bold">{label}</div>
-      <div className="text-xs text-ink-500">{sublabel}</div>
-    </motion.button>
+    <label className={cn("block text-xs font-bold uppercase tracking-wider text-ink-700", className)}>
+      {children}
+    </label>
   );
 }

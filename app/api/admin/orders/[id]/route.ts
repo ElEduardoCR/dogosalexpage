@@ -1,0 +1,32 @@
+import type { NextRequest } from "next/server";
+import { cancelUnpaid, markDelivered, startRoute } from "@/lib/server/orders";
+import { fail, handleError, isAdmin, ok, readJson } from "@/lib/server/http";
+
+export const runtime = "nodejs";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  if (!isAdmin(req)) return fail("No autorizado.", 401, "UNAUTHORIZED");
+  const { id } = await params;
+  if (!UUID.test(id)) return fail("Pedido inválido.", 400);
+  const body = await readJson<{ action?: string }>(req);
+  try {
+    switch (body?.action) {
+      case "start_route":
+        await startRoute(id);
+        break;
+      case "delivered":
+        await markDelivered(id);
+        break;
+      case "cancel":
+        await cancelUnpaid(id);
+        break;
+      default:
+        return fail("Acción inválida.");
+    }
+    return ok({ ok: true });
+  } catch (e) {
+    return handleError(e);
+  }
+}

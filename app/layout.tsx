@@ -1,10 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, Anton, Caveat } from "next/font/google";
 import "./globals.css";
-import { SmoothScroll } from "@/components/smooth-scroll";
-import { Nav } from "@/components/nav";
-import { Footer } from "@/components/footer";
-import { CartDrawer } from "@/components/cart-drawer";
 import { Toaster } from "sonner";
 
 const inter = Inter({
@@ -30,7 +26,7 @@ const caveat = Caveat({
 export const metadata: Metadata = {
   title: "Dogos El Alex · Desde 1990 — Dogos y Burgers en Chihuahua",
   description:
-    "Salchicha de pavo, tocino gourmet y aderezos desde 1990. Pide por WhatsApp o DiDi Food. El sabor que ya es parte de la familia.",
+    "Salchicha de pavo, tocino gourmet y aderezos desde 1990. Pide en línea para recoger o a domicilio. El sabor que ya es parte de la familia.",
   keywords: [
     "dogos chihuahua",
     "hamburguesas chihuahua",
@@ -69,12 +65,7 @@ export default function RootLayout({
   return (
     <html lang="es-MX" className={`${inter.variable} ${anton.variable} ${caveat.variable}`}>
       <body className="bg-cream text-ink-900">
-        <SmoothScroll>
-          <Nav />
-          <main className="min-h-screen">{children}</main>
-          <Footer />
-          <CartDrawer />
-        </SmoothScroll>
+        {children}
         <Toaster
           position="top-center"
           richColors

@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { ShoppingBag, Menu as MenuIcon, X } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { RESTAURANT } from "@/lib/whatsapp";
 import { cn } from "@/lib/utils";
+import { LastOrderLink } from "./last-order";
 
 const links = [
   { href: "#inicio", label: "Inicio" },
@@ -20,6 +22,8 @@ export function Nav() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const count = useCart((s) => s.count());
   const openCart = useCart((s) => s.open);
+  const pathname = usePathname();
+  const prefix = pathname === "/" ? "" : "/";
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20);
@@ -69,7 +73,7 @@ export function Nav() {
             {links.map((l) => (
               <a
                 key={l.href}
-                href={l.href}
+                href={prefix + l.href}
                 className="rounded-full px-4 py-2 text-sm font-semibold text-ink-700 transition-colors hover:bg-brand-50 hover:text-brand-600"
               >
                 {l.label}
@@ -78,6 +82,7 @@ export function Nav() {
           </nav>
 
           <div className="flex items-center gap-2">
+            <LastOrderLink />
             <button
               type="button"
               onClick={openCart}
@@ -126,7 +131,7 @@ export function Nav() {
               {links.map((l, i) => (
                 <motion.a
                   key={l.href}
-                  href={l.href}
+                  href={prefix + l.href}
                   onClick={() => setMobileOpen(false)}
                   initial={{ opacity: 0, x: -20 }}
                   animate={{ opacity: 1, x: 0 }}

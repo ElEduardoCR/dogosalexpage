@@ -5,13 +5,26 @@ import Image from "next/image";
 import { ArrowRight, Star, MapPin, Clock } from "lucide-react";
 import { RESTAURANT } from "@/lib/whatsapp";
 import { useCart } from "@/lib/store";
-import { MENU } from "@/lib/menu";
-
-const bestsellers = MENU.filter((m) => m.badge === "Bestseller").slice(0, 3);
+import { formatMXN, type MenuItem } from "@/lib/menu";
+import { useMenu } from "./menu-provider";
 
 export function Hero() {
   const add = useCart((s) => s.add);
   const openCart = useCart((s) => s.open);
+  const { items, status } = useMenu();
+  const available = items.filter((m) => !m.soldOut);
+  const ranked = [
+    ...available.filter((m) => m.badge === "Bestseller"),
+    ...available.filter((m) => m.badge === "Signature"),
+    ...available.filter((m) => !m.badge && m.category !== "bebidas"),
+  ];
+  const bestsellers: MenuItem[] = ranked.slice(0, 4);
+  const hero = bestsellers[0];
+  const quickAdd = (item: MenuItem) => {
+    if (!status.acceptingOrders) return;
+    add(item);
+    openCart();
+  };
 
   return (
     <section
@@ -55,7 +68,7 @@ export function Hero() {
               className="mt-6 max-w-xl text-lg leading-relaxed text-ink-600 sm:text-xl"
             >
               35+ años de dogos, burgers y burritos con receta de casa. Ahora
-              arma tu pedido en línea y recíbelo sin排队.
+              arma tu pedido en línea: pasa por él o te lo llevamos a tu casa.
             </motion.p>
 
             <motion.div
@@ -68,16 +81,11 @@ export function Hero() {
                 Ver menú
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
               </a>
-              <button
-                type="button"
-                onClick={() => {
-                  add(bestsellers[0]);
-                  openCart();
-                }}
-                className="btn-ghost"
-              >
-                Pedir el clásico
-              </button>
+              {hero && status.acceptingOrders && (
+                <button type="button" onClick={() => quickAdd(hero)} className="btn-ghost">
+                  Pedir {hero.name}
+                </button>
+              )}
             </motion.div>
 
             <motion.div
@@ -112,8 +120,8 @@ export function Hero() {
               <div className="absolute inset-0 bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700" />
               <div className="absolute inset-0 grain" />
               <Image
-                src={bestsellers[0].image}
-                alt={bestsellers[0].name}
+                src={hero?.image ?? "/images/dogo-clasico.jpg"}
+                alt={hero?.name ?? "Dogos El Alex"}
                 fill
                 priority
                 sizes="(max-width: 1024px) 90vw, 500px"
@@ -133,15 +141,17 @@ export function Hero() {
                       ⭐ El bestseller
                     </div>
                     <div className="mt-1 font-display text-3xl text-ink-900">
-                      Dogo Clásico
+                      {hero?.name ?? "Dogo Clásico"}
                     </div>
-                    <div className="mt-1 text-sm text-ink-500">
-                      Salchicha de pavo, tocino y aderezos
+                    <div className="mt-1 line-clamp-1 text-sm text-ink-500">
+                      {hero?.description ?? "Salchicha de pavo, tocino y aderezos"}
                     </div>
                   </div>
-                  <div className="shrink-0 rounded-full bg-brand-500 px-4 py-2 font-display text-2xl text-white">
-                    $42
-                  </div>
+                  {hero && (
+                    <div className="shrink-0 rounded-full bg-brand-500 px-4 py-2 font-display text-2xl text-white">
+                      {formatMXN(hero.price)}
+                    </div>
+                  )}
                 </div>
               </motion.div>
 
@@ -163,10 +173,7 @@ export function Hero() {
             <motion.button
               key={item.id}
               type="button"
-              onClick={() => {
-                add(item);
-                openCart();
-              }}
+              onClick={() => quickAdd(item)}
               initial={{ opacity: 0, y: 30 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.6 + i * 0.1 }}
@@ -184,15 +191,17 @@ export function Hero() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold uppercase tracking-wider text-brand-500">
-                  {item.badge}
+                  {item.badge ?? "Favorito"}
                 </div>
                 <div className="mt-0.5 font-display text-xl text-ink-900">
                   {item.name}
                 </div>
-                <div className="mt-1 text-sm text-ink-500">Tap para agregar</div>
+                <div className="mt-1 text-sm text-ink-500">
+                  {status.acceptingOrders ? "Tap para agregar" : "Disponible en horario"}
+                </div>
               </div>
               <div className="shrink-0 font-display text-2xl text-brand-500">
-                ${item.price}
+                {formatMXN(item.price)}
               </div>
             </motion.button>
           ))}
