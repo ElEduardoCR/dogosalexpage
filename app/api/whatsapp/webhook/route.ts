@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { handleInboundMessage } from "@/lib/server/wa-verify";
+import { recordInbound, recordStatus, type RawWaMessage } from "@/lib/server/inbox";
 import { verifyWaSignature } from "@/lib/server/whatsapp";
 import { safeEqual } from "@/lib/server/security";
 
@@ -21,23 +22,17 @@ interface WaWebhook {
     changes?: {
       field?: string;
       value?: {
+        metadata?: { phone_number_id?: string };
         contacts?: { wa_id?: string; user_id?: string; profile?: { name?: string } }[];
-        messages?: {
-          id?: string;
-          from?: string;
-          from_user_id?: string;
-          type?: string;
-          text?: { body?: string };
-          button?: { text?: string };
-          interactive?: { button_reply?: { title?: string } };
-        }[];
+        messages?: RawWaMessage[];
+        statuses?: Parameters<typeof recordStatus>[0][];
       };
     }[];
   }[];
 }
 
-/** Mensajes entrantes. 200 si se procesaron; 500 si algo falló para que Meta reintente
- *  (los mensajes ya procesados se saltan por su id). */
+/** Mensajes entrantes y estados de entrega. 200 si se procesaron; 500 si algo falló
+ *  para que Meta reintente (lo ya procesado se salta por su id). */
 export async function POST(req: NextRequest) {
   const raw = await req.text();
   if (!verifyWaSignature(raw, req.headers.get("x-hub-signature-256"))) {
@@ -54,25 +49,39 @@ export async function POST(req: NextRequest) {
     for (const change of entry.changes ?? []) {
       if (change.field !== "messages") continue;
       const v = change.value ?? {};
+      // La app de Meta puede tener otros números (p. ej. el de prueba): sólo el nuestro
+      const ours = process.env.WHATSAPP_PHONE_NUMBER_ID;
+      if (ours && v.metadata?.phone_number_id && v.metadata.phone_number_id !== ours) continue;
       for (const m of v.messages ?? []) {
         const waId = m.from ?? null;
         const userId = m.from_user_id ?? null;
         if (!waId && !userId) continue;
-        const contact =
-          (v.contacts ?? []).find((c) => (waId && c.wa_id === waId) || (userId && c.user_id === userId)) ??
-          v.contacts?.[0];
+        const matched = (v.contacts ?? []).find((c) => (waId && c.wa_id === waId) || (userId && c.user_id === userId));
+        // Sin coincidencia exacta sólo confiamos en el contacto si es el único del lote
+        const contact = matched ?? (v.contacts?.length === 1 ? v.contacts[0] : undefined);
+        const profileName = contact?.profile?.name ?? null;
+        const msg = { ...m, from_user_id: userId ?? matched?.user_id };
+        // 1) Bandeja del back office (todo lo que escriben los clientes)
+        try {
+          await recordInbound(msg, profileName);
+        } catch (e) {
+          failed = true;
+          console.error("WhatsApp inbox error", e);
+        }
+        // 2) Confirmación de celular para pedidos
         const text = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? "";
         try {
-          await handleInboundMessage({
-            messageId: m.id ?? null,
-            waId,
-            userId: userId ?? contact?.user_id ?? null,
-            profileName: contact?.profile?.name ?? null,
-            text,
-          });
+          await handleInboundMessage({ messageId: m.id ?? null, waId, userId: msg.from_user_id ?? null, profileName, text });
         } catch (e) {
           failed = true;
           console.error("WhatsApp inbound error", e);
+        }
+      }
+      for (const st of v.statuses ?? []) {
+        try {
+          await recordStatus(st);
+        } catch (e) {
+          console.error("WhatsApp status error", e); // un estado perdido no amerita reintentos
         }
       }
     }

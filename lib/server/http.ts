@@ -1,6 +1,7 @@
 import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
 import { OrderError } from "./orders";
+import { InboxError } from "./inbox";
 import { addressFingerprint, ADMIN_COOKIE, KNOWN_DEVICE_COOKIE, PHONE_COOKIE, verifyToken } from "./security";
 
 export function ok<T>(data: T, init?: ResponseInit) {
@@ -13,6 +14,7 @@ export function fail(message: string, status = 400, code = "BAD_REQUEST") {
 
 export function handleError(e: unknown) {
   if (e instanceof OrderError) return fail(e.message, e.status, e.code);
+  if (e instanceof InboxError) return fail(e.message, e.status, e.code);
   console.error(e);
   return fail("Algo salió mal. Intenta de nuevo.", 500, "INTERNAL");
 }

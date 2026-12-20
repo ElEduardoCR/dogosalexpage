@@ -3,7 +3,8 @@ import type { PoolClient } from "pg";
 import { db, withTx } from "./db";
 import { hmac, publicCode } from "./security";
 import { getKnownCustomer, type KnownCustomer } from "./otp";
-import { extractCode, sendWaRequestContact, sendWaText, waLink } from "./whatsapp";
+import { extractCode, waLink } from "./whatsapp";
+import { sendRequestContact, sendText } from "./inbox";
 
 /**
  * Confirmación de celular por WhatsApp ("reverse OTP"), gratis:
@@ -117,7 +118,9 @@ async function processInbound(msg: {
   const waPhone = msg.waId ? mexicanPhone(msg.waId) : null;
   if (msg.waId && !waPhone) {
     // Número de otro país: no puede confirmar un celular de México
-    if (extractCode(msg.text)) await sendWaText(msg.waId, "Sólo podemos confirmar celulares de México (+52).");
+    if (extractCode(msg.text)) {
+      await sendText({ waId: msg.waId }, "Sólo podemos confirmar celulares de México (+52).", { automatic: true });
+    }
     return;
   }
   if (!waPhone && !msg.userId) return;
@@ -146,7 +149,7 @@ async function processInbound(msg: {
       [codeHash(code), msg.userId, msg.profileName],
     );
     if (rowCount) {
-      await sendWaRequestContact(msg.userId!, "Para confirmar tu pedido toca el botón y comparte tu número de celular. 📲");
+      await sendRequestContact({ userId: msg.userId }, "Para confirmar tu pedido toca el botón y comparte tu número de celular. 📲");
     }
     return;
   }
@@ -169,7 +172,11 @@ async function processInbound(msg: {
     codeHash(code),
   ]);
   if (old[0]?.verified_phone) return; // ya estaba confirmado
-  await sendWaText(msg.waId!, "Ese código ya venció o no es válido. Vuelve a la página y toca otra vez «Confirmar con WhatsApp».");
+  await sendText(
+    { waId: msg.waId },
+    "Ese código ya venció o no es válido. Vuelve a la página y toca otra vez «Confirmar con WhatsApp».",
+    { automatic: true },
+  );
 }
 
 /**

@@ -1,7 +1,8 @@
 import "server-only";
 import { after } from "next/server";
 import { db } from "./db";
-import { sendWaText, waConfigured } from "./whatsapp";
+import { waConfigured } from "./whatsapp";
+import { sendText } from "./inbox";
 import { formatMXN } from "@/lib/menu";
 
 /**
@@ -36,7 +37,7 @@ export async function notifyCustomer(webOrderId: string, kind: Kind): Promise<vo
             : cash ? ` Paga ${formatMXN(r.total)} al recogerlo.` : " Ya está pagado.") +
           (link ? ` Síguelo aquí:${link}` : "")
         : `🛵 Tu pedido ${r.public_code} va en camino.${cash ? ` Ten listo ${formatMXN(r.total)} en efectivo.` : ""}`;
-    await sendWaText(r.wa_id, text);
+    await sendText({ waId: r.wa_id }, text, { automatic: true });
   } catch (e) {
     console.error("notifyCustomer", e);
   }

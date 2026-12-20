@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  AlertTriangle, BarChart3, Bike, ChefHat, CheckCircle2, ChevronDown, Copy, LogOut, MapPin, Navigation, Phone, RefreshCw, Store, Users, XCircle,
+  AlertTriangle, BarChart3, Bike, ChefHat, CheckCircle2, ChevronDown, Copy, LogOut, MapPin, MessageCircle, Navigation, Phone, RefreshCw, Store, Users, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { BackofficeOrder } from "@/lib/server/orders";
@@ -41,39 +41,12 @@ export function mapsUrl(o: Pick<BackofficeOrder, "lat" | "lng" | "addressText">)
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addressText ?? "")}`;
 }
 
-// Un solo AudioContext, activado con el primer toque (iPhone/Chrome bloquean el sonido
-// si no lo inicia el usuario). Antes se creaba uno por pitido y nunca sonaba en iPhone.
-let audio: AudioContext | null = null;
-function unlockAudio() {
-  try {
-    audio ??= new AudioContext();
-    if (audio.state !== "running") void audio.resume();
-  } catch {}
-}
-// iPhone sólo deja activar el sonido al SOLTAR el dedo (touchend/click), no al tocar
-const UNLOCK_EVENTS = ["pointerup", "touchend", "click", "keydown"] as const;
-function beep() {
-  try {
-    const ctx = audio;
-    if (!ctx || ctx.state !== "running") return;
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.connect(g);
-    g.connect(ctx.destination);
-    o.frequency.value = 880;
-    g.gain.setValueAtTime(0.2, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
-    o.start();
-    o.stop(ctx.currentTime + 0.5);
-  } catch {}
-}
-
 export function DeliveryBoard() {
   const [orders, setOrders] = useState<BackofficeOrder[] | null>(null);
+  const [unread, setUnread] = useState(0);
   const [tab, setTab] = useState<Tab>("delivery");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const seen = useRef<Set<string> | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -82,17 +55,9 @@ export function DeliveryBoard() {
       if (res.status === 401) return window.location.reload();
       if (!res.ok) return; // falla temporal: dejamos la lista como está (sin falsas alertas)
       const d = await res.json();
-      const list: BackofficeOrder[] = d.orders ?? [];
-      // Sólo pedidos por atender (los cancelados/vencidos o entregados no son "nuevos")
-      const ids = new Set(
-        list.filter((o) => !["awaiting_payment", "cancelled", "delivered"].includes(o.status)).map((o) => o.id),
-      );
-      if (seen.current && [...ids].some((id) => !seen.current!.has(id))) {
-        beep();
-        toast.success("¡Nuevo pedido web!");
-      }
-      seen.current = ids;
-      setOrders(list);
+      setOrders(d.orders ?? []);
+      // Contador de mensajes (los avisos con sonido los da BackofficeAlerts en todo el back office)
+      if (typeof d.unreadMessages === "number") setUnread(d.unreadMessages);
     } catch {
       // se reintenta en el siguiente ciclo
     } finally {
@@ -103,11 +68,7 @@ export function DeliveryBoard() {
   useEffect(() => {
     load();
     const t = setInterval(load, 10_000);
-    UNLOCK_EVENTS.forEach((e) => window.addEventListener(e, unlockAudio, { capture: true }));
-    return () => {
-      clearInterval(t);
-      UNLOCK_EVENTS.forEach((e) => window.removeEventListener(e, unlockAudio, { capture: true }));
-    };
+    return () => clearInterval(t);
   }, [load]);
 
   const act = async (o: BackofficeOrder, action: Action) => {
@@ -172,6 +133,14 @@ export function DeliveryBoard() {
             <button onClick={load} className="rounded-full p-2 hover:bg-ink-700" aria-label="Actualizar">
               <RefreshCw className={cn("h-5 w-5", loading && "animate-spin")} />
             </button>
+            <Link href="/repartidor/mensajes" className="relative rounded-full p-2 hover:bg-ink-700" aria-label={`Mensajes${unread ? ` (${unread} sin leer)` : ""}`}>
+              <MessageCircle className="h-5 w-5" />
+              {unread > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#25D366] px-1 text-[10px] font-bold text-white">
+                  {unread > 99 ? "99+" : unread}
+                </span>
+              )}
+            </Link>
             <Link href="/repartidor/estadisticas" className="rounded-full p-2 hover:bg-ink-700" aria-label="Estadísticas">
               <BarChart3 className="h-5 w-5" />
             </Link>

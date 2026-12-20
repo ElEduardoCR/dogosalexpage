@@ -652,6 +652,16 @@ export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
   }));
 }
 
+/** Pedidos por atender (para el aviso de "nuevo pedido"). */
+export async function activeOrderIds(): Promise<string[]> {
+  const { rows } = await db().query(
+    `select id from web_orders
+      where status in ('received','preparing','ready','on_the_way')
+        and created_at > now() - interval '36 hours'`,
+  );
+  return rows.map((r) => r.id as string);
+}
+
 export async function startRoute(id: string): Promise<void> {
   const res = await db().query(
     `update web_orders set status = 'on_the_way', route_started_at = coalesce(route_started_at, now()), updated_at = now()

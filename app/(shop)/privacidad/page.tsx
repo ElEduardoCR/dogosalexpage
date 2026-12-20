@@ -33,6 +33,7 @@ export default function PrivacidadPage() {
             <li>Confirmar tu número y evitar pedidos falsos.</li>
             <li>Preparar, entregar y cobrar tu pedido.</li>
             <li>Avisarte por WhatsApp o en esta página cómo va tu pedido.</li>
+            <li>Contestar los mensajes que nos mandas por WhatsApp (los atiende nuestro personal).</li>
             <li>Recordar tus datos para que tu siguiente pedido sea más rápido.</li>
           </ul>
           <p className="mt-2">No usamos tus datos para publicidad ni los vendemos.</p>

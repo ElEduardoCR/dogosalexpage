@@ -39,6 +39,11 @@ Dominio actual: `https://dogosalexpage.vercel.app`
   - Usa un **número nuevo dedicado** (Meta no permite el mismo número en la app de WhatsApp Business y en la API sin un intermediario).
   - Con las claves en `.env.local`: `node --env-file=.env.local scripts/whatsapp-setup.mjs --register` registra el número y suscribe el webhook.
   - Pon la app de Meta en modo **Live** (pide la URL de privacidad: `https://dogosalexpage.vercel.app/privacidad`).
+
+### Bandeja de WhatsApp (`/repartidor/mensajes`)
+El número del negocio vive en la API de Meta (ya no en la app), así que los chats se atienden desde el back office:
+textos, fotos, audios, documentos y ubicaciones; se contesta dentro de las 24 h desde el último mensaje del cliente
+(regla de WhatsApp, gratis). Los avisos de pedido nuevo y mensaje nuevo suenan en cualquier pantalla del back office.
 - Mercado Pago: `https://dogosalexpage.vercel.app/api/payments/mercadopago/webhook` (evento *Pagos*)
 - Stripe: `https://dogosalexpage.vercel.app/api/payments/stripe/webhook` (evento `payment_intent.succeeded`) y registrar `dogosalexpage.vercel.app` en *Payment method domains* (Apple Pay / Google Pay).
 
