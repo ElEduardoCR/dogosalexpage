@@ -15,6 +15,8 @@ import { safeEqual } from "./security";
 const GRAPH = `https://graph.facebook.com/${process.env.WHATSAPP_GRAPH_VERSION || "v25.0"}`;
 
 export function waConfigured(): boolean {
+  // WHATSAPP_ENABLED=false mientras el número no esté registrado en la API de Meta
+  if (process.env.WHATSAPP_ENABLED === "false") return false;
   return Boolean(
     process.env.WHATSAPP_TOKEN &&
       process.env.WHATSAPP_PHONE_NUMBER_ID &&

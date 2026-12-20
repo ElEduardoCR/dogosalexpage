@@ -9,6 +9,7 @@ import { computeTotals, formatPhone, normalizePhone } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { LocationPicker, type LatLng } from "./location-picker";
 import { checkDeliveryZone, DELIVERY_MAX_KM } from "@/lib/zone";
+import { buildOrderWhatsAppUrl } from "@/lib/whatsapp";
 import { useMenu } from "./menu-provider";
 
 interface KnownCustomer {
@@ -19,7 +20,7 @@ interface KnownCustomer {
   lastLng: number | null;
 }
 
-type VerifyMethod = "whatsapp" | "sms" | "dev";
+type VerifyMethod = "whatsapp" | "sms" | "dev" | "manual";
 type WaPending = { code: string; link: string; shareContact?: boolean };
 
 export function CheckoutForm({
@@ -51,6 +52,7 @@ export function CheckoutForm({
   const [method, setMethod] = useState<VerifyMethod | null>(null);
   const [wa, setWa] = useState<WaPending | null>(null);
   const [waNote, setWaNote] = useState<string | null>(null);
+  const [manualSent, setManualSent] = useState(false);
 
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
@@ -246,13 +248,15 @@ export function CheckoutForm({
     setWaNote(null);
   };
 
-  const unlocked = !needsOtp || isVerified;
+  // Respaldo: pedidos chicos por mensaje de WhatsApp (sin confirmación automática)
+  const manual = needsOtp && method === "manual";
+  const unlocked = !needsOtp || isVerified || manual;
   const zone = mode === "delivery" && pin ? checkDeliveryZone(pin) : null;
 
   const validation = useMemo(() => {
     if (!status.acceptingOrders) return "Estamos cerrados en este momento.";
     if (!phoneOk) return "Escribe tu celular a 10 dígitos.";
-    if (needsOtp && !isVerified) {
+    if (needsOtp && !isVerified && !manual) {
       return method === "whatsapp" ? "Confirma tu número por WhatsApp." : "Confirma tu celular con el código.";
     }
     if (name.trim().length < 2) return "Escribe tu nombre.";
@@ -262,11 +266,31 @@ export function CheckoutForm({
       if (address.trim().length < 6) return "Escribe tu dirección (calle, número y colonia).";
     }
     return null;
-  }, [status.acceptingOrders, phoneOk, needsOtp, isVerified, method, name, mode, pin, address, zone]);
+  }, [status.acceptingOrders, phoneOk, needsOtp, isVerified, manual, method, name, mode, pin, address, zone]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (validation) return setError(validation);
+    if (manual) {
+      // Se abre WhatsApp con el pedido ya escrito; el negocio lo captura como siempre
+      window.open(
+        buildOrderWhatsAppUrl({
+          mode,
+          name: name.trim(),
+          phone: normalized!,
+          lines: lines.map((l) => ({ qty: l.qty, name: l.name, unitPrice: l.unitPrice, extras: l.extras, notes: l.notes })),
+          address: mode === "delivery" ? address : undefined,
+          addressRefs: mode === "delivery" ? addressRefs : undefined,
+          pin: mode === "delivery" ? pin : null,
+          notes,
+        }),
+        "_blank",
+        "noopener",
+      );
+      setError(null);
+      setManualSent(true);
+      return;
+    }
     setBusy("submit");
     setError(null);
     requestId.current ??= crypto.randomUUID();
@@ -329,6 +353,22 @@ export function CheckoutForm({
         ) : needsOtp && method === null ? (
           <div className="mt-1.5 flex items-center gap-2 rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm text-ink-500">
             <Loader2 className="h-4 w-4 animate-spin" /> Cargando…
+          </div>
+        ) : manual ? (
+          <div className="mt-1.5 space-y-2">
+            <input
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel-national"
+              aria-label="Tu celular"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value.replace(/[^\d\s-]/g, "").slice(0, 14))}
+              placeholder="10 dígitos"
+              className="w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-base outline-none focus:border-brand-500 sm:text-sm"
+            />
+            <p className="text-xs text-ink-500">
+              Al terminar te abrimos WhatsApp con tu pedido ya escrito: sólo envíalo y te confirmamos por ahí.
+            </p>
           </div>
         ) : needsOtp && method === "whatsapp" ? (
           <WhatsAppConfirm
@@ -540,11 +580,16 @@ export function CheckoutForm({
           ) : (
             <>
               <Send className="h-4 w-4" />
-              {totals.online ? "Continuar al pago" : "Hacer pedido"}
+              {totals.online ? "Continuar al pago" : manual ? "Enviar pedido por WhatsApp" : "Hacer pedido"}
             </>
           )}
         </motion.button>
       </div>
+      {manualSent && (
+        <p className="rounded-2xl bg-green-50 p-3 text-center text-sm font-semibold text-green-800">
+          Te abrimos WhatsApp con tu pedido. Envía el mensaje y te confirmamos por ahí. 🌭
+        </p>
+      )}
       <p className="text-center text-[11px] text-ink-400">
         Al pedir aceptas nuestro{" "}
         <a href="/privacidad" target="_blank" className="underline">
