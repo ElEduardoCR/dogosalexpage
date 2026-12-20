@@ -58,5 +58,7 @@ export interface TrackingView {
   deliveredAt: string | null;
   /** Límite para pagar en línea (sólo mientras espera el pago). */
   payBy: string | null;
+  /** Pagó pero el pedido quedó en espera (pago tardío o con el día cerrado). */
+  paidWaiting: boolean;
   payments: { mercadopago: boolean; stripe: boolean; mock: boolean };
 }

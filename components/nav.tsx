@@ -20,7 +20,8 @@ const links = [
 export function Nav() {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const count = useCart((s) => s.count());
+  // Se calcula desde el estado (no con count()) para que el servidor y el navegador coincidan
+  const count = useCart((s) => s.lines.reduce((acc, l) => acc + l.qty, 0));
   const openCart = useCart((s) => s.open);
   const pathname = usePathname();
   const prefix = pathname === "/" ? "" : "/";

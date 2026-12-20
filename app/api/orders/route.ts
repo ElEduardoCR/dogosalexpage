@@ -13,12 +13,15 @@ export async function POST(req: NextRequest) {
     const body = await readJson<CreateOrderInput>(req);
     if (!body) return fail("Solicitud inválida.");
     const verified = verifiedPhoneFrom(req);
-    const { id, duplicate, ...r } = await createWebOrder(body, verified);
+    const { id, duplicate, savedAddress, ...r } = await createWebOrder(body, verified);
     if (!r.requiresPayment && !duplicate) notifyLater(id, "received");
     const res = ok(r, { status: duplicate ? 200 : 201 });
     const phone = normalizePhone(body.phone ?? "");
-    if (verified && phone === verified) {
-      res.cookies.set(KNOWN_DEVICE_COOKIE, signToken({ p: phone }, KNOWN_DEVICE_TTL), { ...cookieBase, maxAge: KNOWN_DEVICE_TTL });
+    if (savedAddress && verified && phone === verified) {
+      res.cookies.set(KNOWN_DEVICE_COOKIE, signToken("known", { p: phone, h: savedAddress }, KNOWN_DEVICE_TTL), {
+        ...cookieBase,
+        maxAge: KNOWN_DEVICE_TTL,
+      });
     }
     return res;
   } catch (e) {

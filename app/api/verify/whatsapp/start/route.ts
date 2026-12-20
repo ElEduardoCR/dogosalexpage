@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     const ttl = WA_CODE_TTL_MIN * 60 + 600;
     const res = ok({ code: r.code, link: r.link, expiresIn: WA_CODE_TTL_MIN * 60 });
     // Guardamos también el código para poder mostrarlo otra vez si se recarga la página
-    res.cookies.set(WA_VERIFY_COOKIE, signToken({ v: r.id, c: r.code }, ttl), { ...cookieBase, maxAge: ttl });
+    res.cookies.set(WA_VERIFY_COOKIE, signToken("wav", { v: r.id, c: r.code }, ttl), { ...cookieBase, maxAge: ttl });
     return res;
   } catch (e) {
     return handleError(e);

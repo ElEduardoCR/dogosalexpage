@@ -15,7 +15,7 @@ function createPool(): Pool {
   if (!connectionString) {
     throw new Error("Falta DATABASE_URL en las variables de entorno.");
   }
-  return new Pool({
+  const pool = new Pool({
     connectionString,
     max: 5,
     idleTimeoutMillis: 10_000,
@@ -24,6 +24,9 @@ function createPool(): Pool {
       ? { rejectUnauthorized: false }
       : undefined,
   });
+  // Si el servidor cierra una conexión inactiva, no tumbar la función (sólo registrar)
+  pool.on("error", (err) => console.error("pg pool error", err.message));
+  return pool;
 }
 
 export function db(): Pool {

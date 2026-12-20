@@ -12,6 +12,14 @@ import { PaymentPanel } from "./payment-panel";
 import { saveLastOrder } from "./last-order";
 
 const FINAL: WebOrderStatus[] = ["delivered", "cancelled"];
+const REVIVE_WINDOW_MS = 3 * 60 * 60 * 1000;
+
+/** Un pedido en línea cancelado sin pago aún puede revivir si el pago llega tarde. */
+const mayRevive = (o: TrackingView) =>
+  o.status === "cancelled" &&
+  o.paymentMethod === "online" &&
+  o.paymentStatus !== "paid" &&
+  Date.now() - new Date(o.createdAt).getTime() < REVIVE_WINDOW_MS;
 
 function steps(order: TrackingView) {
   const delivery = order.fulfillment === "delivery";
@@ -48,7 +56,8 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
   // Regreso desde Mercado Pago / Stripe → confirmar contra el proveedor
   useEffect(() => {
     const pago = params.get("pago");
-    if (!pago || confirmed.current || order.status !== "awaiting_payment") return;
+    // También si aparece "cancelado": el pago pudo llegar justo después de cancelar
+    if (!pago || confirmed.current || order.paymentMethod !== "online" || order.paymentStatus === "paid") return;
     confirmed.current = true;
     fetch("/api/payments/confirm", {
       method: "POST",
@@ -62,11 +71,12 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((t) => t && setOrder(t))
       .catch(() => {});
-  }, [params, order.status, order.token]);
+  }, [params, order.paymentMethod, order.paymentStatus, order.token]);
 
   // Seguimiento en vivo
   useEffect(() => {
-    if (FINAL.includes(order.status)) return;
+    const revivable = mayRevive(order);
+    if (FINAL.includes(order.status) && !revivable) return;
     let alive = true;
     const tick = async () => {
       try {
@@ -74,12 +84,13 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
         if (res.ok && alive) setOrder(await res.json());
       } catch {}
     };
-    const t = setInterval(tick, order.status === "awaiting_payment" ? 5000 : 8000);
+    const t = setInterval(tick, revivable ? 15000 : order.status === "awaiting_payment" ? 5000 : 8000);
     return () => {
       alive = false;
       clearInterval(t);
     };
-  }, [order.status, order.token]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order.status, order.token, order.paymentStatus]);
 
   const list = steps(order);
   const current = RANK[order.status];
@@ -107,7 +118,18 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
       </div>
 
       <div className="mt-10">
-        {order.status === "awaiting_payment" ? (
+        {order.paidWaiting ? (
+          <div className="rounded-3xl bg-amber-50 p-6 text-amber-900">
+            <div className="font-display text-3xl">Recibimos tu pago</div>
+            <p className="mt-1 text-sm">
+              Tu pedido quedó en espera. Te contactaremos por WhatsApp para confirmarlo; si tienes prisa, escríbenos al{" "}
+              <a href={`https://wa.me/${RESTAURANT.whatsappE164}`} className="font-semibold underline">
+                {RESTAURANT.whatsappDisplay}
+              </a>
+              .
+            </p>
+          </div>
+        ) : order.status === "awaiting_payment" ? (
           <PaymentPanel order={order} onUpdate={setOrder} />
         ) : order.status === "cancelled" ? (
           <div className="flex items-center gap-3 rounded-3xl bg-red-50 p-6 text-red-700">

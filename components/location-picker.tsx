@@ -111,11 +111,15 @@ function CenterTracker({
   const geocoding = useMapsLibrary("geocoding");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touched = useRef(Boolean(value));
+  // Último punto que el propio mapa reportó (para no "regresar" el mapa a donde ya está)
+  const lastReported = useRef<LatLng | null>(null);
 
   // La ubicación guardada puede llegar después de crear el mapa: centrarlo ahí
   // para que lo que ve el cliente sea lo que se envía.
   useEffect(() => {
     if (!map || !value) return;
+    const lr = lastReported.current;
+    if (lr && lr.lat === value.lat && lr.lng === value.lng) return; // vino del mapa: no tocar
     const c = map.getCenter();
     if (c && Math.abs(c.lat() - value.lat) < 1e-5 && Math.abs(c.lng() - value.lng) < 1e-5) return;
     touched.current = true;
@@ -125,6 +129,7 @@ function CenterTracker({
 
   const report = useCallback(
     (c: LatLng) => {
+      lastReported.current = c;
       onChange(c);
       if (!geocoding || !onAddressSuggestion) return;
       new geocoding.Geocoder()
@@ -152,17 +157,25 @@ function CenterTracker({
 
   useEffect(() => {
     if (!map) return;
+    const cancel = () => {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+    };
+    const start = map.addListener("dragstart", cancel); // empezó a mover otra vez: no reportar el punto viejo
     const l = map.addListener("dragend", () => {
       touched.current = true;
     });
     const idle = map.addListener("idle", () => {
       if (!touched.current) return;
-      const c = map.getCenter();
-      if (!c) return;
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => report({ lat: c.lat(), lng: c.lng() }), 250);
+      cancel();
+      timer.current = setTimeout(() => {
+        const c = map.getCenter(); // el centro al momento de reportar, no el de antes
+        if (c) report({ lat: c.lat(), lng: c.lng() });
+      }, 250);
     });
     return () => {
+      cancel();
+      start.remove();
       l.remove();
       idle.remove();
     };

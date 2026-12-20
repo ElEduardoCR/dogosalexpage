@@ -24,16 +24,25 @@ export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
-/** Token firmado (tipo JWT mínimo): base64url(json).firma */
-export function signToken(payload: Record<string, unknown>, ttlSeconds: number): string {
+/**
+ * Token firmado (tipo JWT mínimo): base64url(json).firma
+ * La firma incluye el PROPÓSITO del token: una cookie de un tipo (p. ej. "celular
+ * confirmado") no se puede copiar y usar como otra ("este navegador ya pidió").
+ */
+export type TokenPurpose = "phone" | "known" | "wav" | "admin";
+
+export function signToken(purpose: TokenPurpose, payload: Record<string, unknown>, ttlSeconds: number): string {
   const body = b64url(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds }));
-  return `${body}.${hmac(body)}`;
+  return `${body}.${hmac(`${purpose}.${body}`)}`;
 }
 
-export function verifyToken<T extends Record<string, unknown>>(token: string | undefined | null): (T & { exp: number }) | null {
+export function verifyToken<T extends Record<string, unknown>>(
+  purpose: TokenPurpose,
+  token: string | undefined | null,
+): (T & { exp: number }) | null {
   if (!token) return null;
   const [body, sig] = token.split(".");
-  if (!body || !sig || !safeEqual(sig, hmac(body))) return null;
+  if (!body || !sig || !safeEqual(sig, hmac(`${purpose}.${body}`))) return null;
   try {
     const data = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
     if (typeof data.exp !== "number" || data.exp < Date.now() / 1000) return null;
@@ -69,5 +78,10 @@ export const ADMIN_COOKIE = "dea_admin";
 // (Confirmar el número no basta: alguien podría hacer que otra persona le mande su código.)
 export const KNOWN_DEVICE_COOKIE = "dea_known";
 export const KNOWN_DEVICE_TTL = 60 * 60 * 24 * 180; // 6 meses
+
+/** Huella de la dirección que ESTE navegador guardó (para no mostrarle una ajena). */
+export function addressFingerprint(address: string | null, refs: string | null): string {
+  return hmac(`addr:${address ?? ""}|${refs ?? ""}`).slice(0, 32);
+}
 export const PHONE_COOKIE_TTL = 60 * 60 * 24 * 30; // 30 días
 export const ADMIN_COOKIE_TTL = 60 * 60 * 14; // un turno largo

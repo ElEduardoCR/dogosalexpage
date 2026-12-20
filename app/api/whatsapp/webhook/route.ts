@@ -28,7 +28,6 @@ interface WaWebhook {
           from_user_id?: string;
           type?: string;
           text?: { body?: string };
-          contacts?: { phones?: { phone?: string; wa_id?: string }[] }[];
           button?: { text?: string };
           interactive?: { button_reply?: { title?: string } };
         }[];
@@ -70,8 +69,6 @@ export async function POST(req: NextRequest) {
             userId: userId ?? contact?.user_id ?? null,
             profileName: contact?.profile?.name ?? null,
             text,
-            // Contacto compartido (respuesta al botón "compartir mi número")
-            sharedPhones: (m.contacts ?? []).flatMap((c) => (c.phones ?? []).map((p) => p.wa_id ?? p.phone ?? "")).filter(Boolean),
           });
         } catch (e) {
           failed = true;

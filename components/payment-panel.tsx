@@ -20,6 +20,7 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
   const [busy, setBusy] = useState<null | "mp" | "mock">(null);
   const [error, setError] = useState<string | null>(null);
   const [walletOk, setWalletOk] = useState<boolean | null>(null);
+  const [paid, setPaid] = useState(false);
   const { stripe, mercadopago, mock } = order.payments;
   // Sin ningún método, o sólo Stripe en un teléfono sin Apple Pay / Google Pay
   // (p. ej. el navegador de Facebook/Instagram): damos salida por WhatsApp.
@@ -67,14 +68,23 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
       <p className="mt-1 text-sm text-ink-500">
         Tu pedido entra a cocina en cuanto se confirme el pago.
         {payBy && (
-          <> Tienes hasta las {payBy.toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit" })} para pagar.</>
+          <>
+            {" "}Tienes hasta las{" "}
+            {payBy.toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit", timeZone: "America/Chihuahua" })} para
+            pagar.
+          </>
         )}
       </p>
       <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
         Al pagar aceptas que no hay cancelaciones ni devoluciones.
       </p>
 
-      <div className="mt-6 space-y-3">
+      {paid && (
+        <p className="mt-6 flex items-center justify-center gap-2 rounded-2xl bg-green-50 p-4 text-sm font-semibold text-green-800">
+          <Loader2 className="h-4 w-4 animate-spin" /> Pago recibido, confirmando tu pedido…
+        </p>
+      )}
+      <div className={paid ? "hidden" : "mt-6 space-y-3"}>
         {stripe && getStripe() && (
           <Elements
             stripe={getStripe()}
@@ -85,7 +95,13 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
               appearance: { theme: "stripe", variables: { colorPrimary: "#f25c00", borderRadius: "16px" } },
             }}
           >
-            <WalletButtons order={order} onUpdate={onUpdate} onError={setError} onAvailable={setWalletOk} />
+            <WalletButtons
+              order={order}
+              onUpdate={onUpdate}
+              onError={setError}
+              onAvailable={setWalletOk}
+              onPaid={() => setPaid(true)}
+            />
           </Elements>
         )}
 
@@ -135,11 +151,13 @@ function WalletButtons({
   onUpdate,
   onError,
   onAvailable,
+  onPaid,
 }: {
   order: TrackingView;
   onUpdate: (t: TrackingView) => void;
   onError: (m: string | null) => void;
   onAvailable: (ok: boolean) => void;
+  onPaid: () => void;
 }) {
   const stripe = useStripe();
   const elements = useElements();
@@ -186,14 +204,25 @@ function WalletButtons({
         redirect: "if_required",
       });
       if (error) return onError(error.message ?? "El pago no se completó.");
-      const conf = await fetch("/api/payments/confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: order.token, provider: "stripe" }),
-      });
-      if (conf.ok) onUpdate(await conf.json());
     } catch {
-      fail("Sin conexión. Intenta de nuevo.");
+      return fail("Sin conexión. Intenta de nuevo.");
+    }
+    // El cobro YA se hizo: nunca decir que falló. Confirmamos con reintentos
+    // (el webhook de Stripe también lo marca pagado aunque esto falle).
+    onPaid();
+    for (let i = 0; i < 5; i++) {
+      try {
+        const conf = await fetch("/api/payments/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: order.token, provider: "stripe" }),
+        });
+        if (conf.ok) {
+          const t: TrackingView = await conf.json();
+          if (t.paymentStatus === "paid") return onUpdate(t);
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
     }
   };
 

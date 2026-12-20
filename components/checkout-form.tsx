@@ -47,7 +47,8 @@ export function CheckoutForm({
   const [devCode, setDevCode] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "send" | "verify" | "submit">(null);
   const [resendIn, setResendIn] = useState(0);
-  const [method, setMethod] = useState<VerifyMethod>("dev");
+  // null = aún no sabemos (no mostrar el SMS por error mientras carga)
+  const [method, setMethod] = useState<VerifyMethod | null>(null);
   const [wa, setWa] = useState<WaPending | null>(null);
   const [waNote, setWaNote] = useState<string | null>(null);
 
@@ -97,6 +98,17 @@ export function CheckoutForm({
   };
 
   // ¿Ya confirmó su celular en este dispositivo? ¿Dejó una confirmación por WhatsApp a medias?
+  const loadMe = () =>
+    fetch("/api/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("me"))))
+      .then((d: { phone: string | null; customer: KnownCustomer | null; verifyMethod?: VerifyMethod }) => {
+        setMethod(d.verifyMethod ?? "dev");
+        if (d.phone) {
+          setVerifiedPhone(d.phone);
+          setPhone(d.phone);
+          applyCustomer(d.customer);
+        }
+      });
   useEffect(() => {
     fetch("/api/verify/whatsapp/status", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
@@ -105,17 +117,8 @@ export function CheckoutForm({
         else if (d?.status === "verified") applyWaVerified(d);
       })
       .catch(() => {});
-    fetch("/api/me", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d: { phone: string | null; customer: KnownCustomer | null; verifyMethod?: VerifyMethod }) => {
-        if (d.verifyMethod) setMethod(d.verifyMethod);
-        if (d.phone) {
-          setVerifiedPhone(d.phone);
-          setPhone(d.phone);
-          applyCustomer(d.customer);
-        }
-      })
-      .catch(() => {});
+    // Si falla (red lenta), reintentamos; como último recurso, el método que diga el servidor al pedir código
+    loadMe().catch(() => setTimeout(() => loadMe().catch(() => setMethod("dev")), 3000));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -137,6 +140,8 @@ export function CheckoutForm({
       });
       const d = await res.json();
       if (!res.ok) {
+        // El servidor usa WhatsApp (no SMS): cambiar a esa opción
+        if (d.code === "NOT_FOUND") return setMethod("whatsapp");
         setError(d.error ?? "No se pudo enviar el código.");
         return;
       }
@@ -320,6 +325,10 @@ export function CheckoutForm({
             <button type="button" onClick={changePhone} className="text-xs font-semibold text-ink-500 underline">
               Cambiar
             </button>
+          </div>
+        ) : needsOtp && method === null ? (
+          <div className="mt-1.5 flex items-center gap-2 rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm text-ink-500">
+            <Loader2 className="h-4 w-4 animate-spin" /> Cargando…
           </div>
         ) : needsOtp && method === "whatsapp" ? (
           <WhatsAppConfirm

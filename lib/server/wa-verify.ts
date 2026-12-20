@@ -1,5 +1,6 @@
 import "server-only";
-import { db } from "./db";
+import type { PoolClient } from "pg";
+import { db, withTx } from "./db";
 import { hmac, publicCode } from "./security";
 import { getKnownCustomer, type KnownCustomer } from "./otp";
 import { extractCode, sendWaRequestContact, sendWaText, waLink } from "./whatsapp";
@@ -76,8 +77,8 @@ export async function checkWaVerification(id: string, code: string | null = null
  * Mensaje entrante de WhatsApp (ya con la firma validada).
  * - Meta reintenta webhooks: deduplicamos por id de mensaje.
  * - Si el cliente usa "nombre de usuario" en WhatsApp, Meta puede NO mandar su
- *   número (sólo un id de usuario). Entonces le pedimos con un botón que comparta
- *   su número y lo comparamos con el que escribió en la página.
+ *   número (sólo un id de usuario). Entonces le mandamos un botón para compartir su
+ *   número; después de que le escribimos, Meta sí incluye su número en lo que manda.
  * - Para ahorrar mensajes (Meta regala 1,000 al mes) NO contestamos al confirmar:
  *   la página lo muestra sola. Sólo avisamos si el código venció.
  */
@@ -87,7 +88,6 @@ export async function handleInboundMessage(msg: {
   userId: string | null;
   profileName: string | null;
   text: string;
-  sharedPhones?: string[];
 }): Promise<void> {
   const pool = db();
   if (msg.messageId) {
@@ -112,7 +112,6 @@ async function processInbound(msg: {
   userId: string | null;
   profileName: string | null;
   text: string;
-  sharedPhones?: string[];
 }): Promise<void> {
   const pool = db();
   const waPhone = msg.waId ? mexicanPhone(msg.waId) : null;
@@ -152,65 +151,60 @@ async function processInbound(msg: {
     return;
   }
 
-  const { rows } = await pool.query(
-    `update web_wa_verifications
-        set verified_phone = $2, wa_id = $3, wa_user_id = $4, wa_name = $5, verified_at = now()
-      where code_hash = $1 and verified_at is null and expires_at > now()
-      returning verified_phone`,
-    [codeHash(code), waPhone, msg.waId, msg.userId, msg.profileName],
-  );
-  if (!rows[0]) {
-    const { rows: old } = await pool.query(
-      `select verified_phone from web_wa_verifications where code_hash = $1`,
-      [codeHash(code)],
+  // Confirmación y registro del cliente juntos: si algo falla, Meta reintenta y se hace completo
+  const verified = await withTx(async (c) => {
+    const { rows } = await c.query(
+      `update web_wa_verifications
+          set verified_phone = $2, wa_id = $3, wa_user_id = $4, wa_name = $5, verified_at = now()
+        where code_hash = $1 and verified_at is null and expires_at > now()
+        returning verified_phone`,
+      [codeHash(code), waPhone, msg.waId, msg.userId, msg.profileName],
     );
-    if (old[0]?.verified_phone) return; // ya estaba confirmado
-    await sendWaText(msg.waId!, "Ese código ya venció o no es válido. Vuelve a la página y toca otra vez «Confirmar con WhatsApp».");
-    return;
-  }
-  await saveVerifiedCustomer(waPhone, msg.profileName, msg.waId, msg.userId);
+    if (!rows[0]) return false;
+    await saveVerifiedCustomer(c, waPhone, msg.profileName, msg.waId, msg.userId);
+    return true;
+  });
+  if (verified) return;
+  const { rows: old } = await pool.query(`select verified_phone from web_wa_verifications where code_hash = $1`, [
+    codeHash(code),
+  ]);
+  if (old[0]?.verified_phone) return; // ya estaba confirmado
+  await sendWaText(msg.waId!, "Ese código ya venció o no es válido. Vuelve a la página y toca otra vez «Confirmar con WhatsApp».");
 }
 
 /**
- * Segundo paso para clientes con nombre de usuario: nos compartieron su contacto
- * (o ya nos llega su número porque les escribimos). Sólo aceptamos el número que el
- * propio WhatsApp reporta como remitente, o un contacto compartido que coincida con
- * el número que escribieron en la página.
+ * Segundo paso para clientes con nombre de usuario. NUNCA aceptamos números que vengan
+ * dentro de una tarjeta de contacto (cualquiera puede compartir el contacto de otra
+ * persona): sólo el número que Meta reporta como remitente ("from"). Como ya le
+ * escribimos (el botón de compartir), Meta incluye su número en sus siguientes mensajes.
  */
 async function finishUsernameVerification(
-  msg: { waId: string | null; userId: string | null; profileName: string | null; sharedPhones?: string[] },
+  msg: { waId: string | null; userId: string | null; profileName: string | null },
   waPhone: string | null,
 ): Promise<void> {
-  const pool = db();
-  const { rows } = await pool.query(
-    `select id, requested_phone, wa_name from web_wa_verifications
-      where wa_user_id = $1 and verified_at is null and expires_at > now()
-      order by created_at desc limit 1`,
-    [msg.userId],
-  );
-  const v = rows[0];
-  if (!v) return;
-  const shared = (msg.sharedPhones ?? []).map(mexicanPhone).filter((p): p is string => Boolean(p));
-  const phone = waPhone ?? (shared.includes(v.requested_phone) ? v.requested_phone : null);
-  if (!phone) {
-    if (shared.length) {
-      await sendWaRequestContact(
-        msg.userId!,
-        "Ese número no coincide con el que escribiste en la página. Comparte tu propio número para confirmar. 📲",
-      );
-    }
-    return;
-  }
-  const done = await pool.query(
-    `update web_wa_verifications set verified_phone = $2, wa_id = $3, verified_at = now()
-      where id = $1 and verified_at is null returning id`,
-    [v.id, phone, msg.waId],
-  );
-  if (done.rowCount) await saveVerifiedCustomer(phone, msg.profileName ?? v.wa_name, msg.waId, msg.userId);
+  if (!waPhone) return;
+  await withTx(async (c) => {
+    const { rows } = await c.query(
+      `update web_wa_verifications set verified_phone = $2, wa_id = $3, verified_at = now()
+        where id = (select id from web_wa_verifications
+                     where wa_user_id = $1 and verified_at is null and expires_at > now()
+                     order by created_at desc limit 1)
+        returning wa_name`,
+      [msg.userId, waPhone, msg.waId],
+    );
+    if (!rows[0]) return;
+    await saveVerifiedCustomer(c, waPhone, msg.profileName ?? rows[0].wa_name, msg.waId, msg.userId);
+  });
 }
 
-async function saveVerifiedCustomer(phone: string, profileName: string | null, waId: string | null, userId: string | null) {
-  await db().query(
+async function saveVerifiedCustomer(
+  c: PoolClient,
+  phone: string,
+  profileName: string | null,
+  waId: string | null,
+  userId: string | null,
+) {
+  await c.query(
     `insert into web_customers (phone, name, phone_verified_at, wa_id, wa_user_id, wa_last_inbound_at)
      values ($1, $2, now(), $3, $4, case when $3::text is not null then now() end)
      on conflict (phone) do update set

@@ -80,7 +80,7 @@ export async function sendWaText(to: string, body: string): Promise<boolean> {
 
 /** Busca un código tipo "DEA-7K2P9Q" dentro del mensaje del cliente. */
 export function extractCode(text: string): string | null {
-  const m = text.toUpperCase().match(/DEA[\s-]?([A-HJ-NP-Z2-9]{6})\b/);
+  const m = text.match(/\bDEA-([A-HJ-NP-Z2-9]{6})\b/);
   return m ? `DEA-${m[1]}` : null;
 }
 

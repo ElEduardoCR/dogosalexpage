@@ -14,7 +14,8 @@ export function FloatingCTA() {
   const [visible, setVisible] = useState(false);
   const { scrollY } = useScroll();
   const opacity = useTransform(scrollY, [0, 300], [0, 1]);
-  const count = useCart((s) => s.count());
+  // Se calcula desde el estado (no con count()) para que el servidor y el navegador coincidan
+  const count = useCart((s) => s.lines.reduce((acc, l) => acc + l.qty, 0));
   const openCart = useCart((s) => s.open);
   const isOpen = useCart((s) => s.isOpen);
 

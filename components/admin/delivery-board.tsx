@@ -47,9 +47,11 @@ let audio: AudioContext | null = null;
 function unlockAudio() {
   try {
     audio ??= new AudioContext();
-    if (audio.state === "suspended") void audio.resume();
+    if (audio.state !== "running") void audio.resume();
   } catch {}
 }
+// iPhone sólo deja activar el sonido al SOLTAR el dedo (touchend/click), no al tocar
+const UNLOCK_EVENTS = ["pointerup", "touchend", "click", "keydown"] as const;
 function beep() {
   try {
     const ctx = audio;
@@ -81,7 +83,10 @@ export function DeliveryBoard() {
       if (!res.ok) return; // falla temporal: dejamos la lista como está (sin falsas alertas)
       const d = await res.json();
       const list: BackofficeOrder[] = d.orders ?? [];
-      const ids = new Set(list.filter((o) => o.status !== "awaiting_payment").map((o) => o.id));
+      // Sólo pedidos por atender (los cancelados/vencidos o entregados no son "nuevos")
+      const ids = new Set(
+        list.filter((o) => !["awaiting_payment", "cancelled", "delivered"].includes(o.status)).map((o) => o.id),
+      );
       if (seen.current && [...ids].some((id) => !seen.current!.has(id))) {
         beep();
         toast.success("¡Nuevo pedido web!");
@@ -98,10 +103,10 @@ export function DeliveryBoard() {
   useEffect(() => {
     load();
     const t = setInterval(load, 10_000);
-    window.addEventListener("pointerdown", unlockAudio);
+    UNLOCK_EVENTS.forEach((e) => window.addEventListener(e, unlockAudio, { capture: true }));
     return () => {
       clearInterval(t);
-      window.removeEventListener("pointerdown", unlockAudio);
+      UNLOCK_EVENTS.forEach((e) => window.removeEventListener(e, unlockAudio, { capture: true }));
     };
   }, [load]);
 
@@ -235,7 +240,11 @@ function OrderCard({
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(!compact);
-  const time = new Date(o.createdAt).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+  const time = new Date(o.createdAt).toLocaleTimeString("es-MX", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "America/Chihuahua",
+  });
   const canStart = o.fulfillment === "delivery" && ["received", "preparing", "ready"].includes(o.status) && o.sentToPos;
   const canDeliver =
     o.sentToPos &&

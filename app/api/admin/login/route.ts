@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
   }
   attempts.delete(ip);
   const res = ok({ ok: true });
-  res.cookies.set(ADMIN_COOKIE, signToken({ r: "admin" }, ADMIN_COOKIE_TTL), {
+  res.cookies.set(ADMIN_COOKIE, signToken("admin", { r: "admin" }, ADMIN_COOKIE_TTL), {
     ...cookieBase,
     maxAge: ADMIN_COOKIE_TTL,
   });

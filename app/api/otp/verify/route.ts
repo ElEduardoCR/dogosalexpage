@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
     const r = await verifyOtp(phone, code);
     if (!r.ok) return fail(r.error, 400, "OTP_INVALID");
     const res = ok({ verified: true, phone, customer: profileFor(req, phone, r.customer) });
-    res.cookies.set(PHONE_COOKIE, signToken({ p: phone }, PHONE_COOKIE_TTL), {
+    res.cookies.set(PHONE_COOKIE, signToken("phone", { p: phone }, PHONE_COOKIE_TTL), {
       ...cookieBase,
       maxAge: PHONE_COOKIE_TTL,
     });

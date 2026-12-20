@@ -4,7 +4,7 @@ import { checkDeliveryZone } from "@/lib/zone";
 import type { PoolClient } from "pg";
 import { db, withTx } from "./db";
 import { fetchPosMenu, isDayOpen, isSoldOut, missingStock, storeStatus, type PosMenuRow } from "./menu";
-import { publicCode, randomToken } from "./security";
+import { addressFingerprint, publicCode, randomToken } from "./security";
 import { computeTotals, normalizePhone } from "@/lib/pricing";
 import { POS_CATEGORY_MAP, PRESENTATION } from "@/lib/menu";
 import type {
@@ -53,7 +53,15 @@ function clean(s: unknown, max: number): string {
 export async function createWebOrder(
   input: CreateOrderInput,
   verifiedPhone: string | null,
-): Promise<{ token: string; code: string; requiresPayment: boolean; id: string; duplicate?: boolean }> {
+): Promise<{
+  token: string;
+  code: string;
+  requiresPayment: boolean;
+  id: string;
+  duplicate?: boolean;
+  /** Huella de la dirección que este pedido guardó como "última dirección" del cliente. */
+  savedAddress?: string;
+}> {
   // Reintento del mismo envío (se cayó la conexión): regresamos el pedido ya creado
   const requestId = typeof input.requestId === "string" && UUID_RE.test(input.requestId) ? input.requestId : null;
   if (requestId) {
@@ -192,7 +200,13 @@ export async function createWebOrder(
     if (!totals.online) {
       await pushToPos(c, ins.rows[0].id);
     }
-    return { token, code, requiresPayment: totals.online, id: ins.rows[0].id as string };
+    return {
+      token,
+      code,
+      requiresPayment: totals.online,
+      id: ins.rows[0].id as string,
+      savedAddress: verified && address ? addressFingerprint(address, addressRefs) : undefined,
+    };
     });
   } catch (e) {
     // Dos envíos simultáneos del mismo pedido: el segundo regresa el primero
@@ -326,7 +340,10 @@ export async function pushToPos(c: PoolClient, webOrderId: string): Promise<bool
     `update web_orders set
         pos_order_id = $2, pos_external_id = $3, pos_order_number = $4, sent_to_pos_at = now(),
         status = case when status in ('awaiting_payment', 'cancelled') then 'received' else status end,
-        cancelled_at = null, needs_attention = null, updated_at = now()
+        cancelled_at = null,
+        -- la alerta de "cobro doble" se queda hasta que alguien la atienda
+        needs_attention = case when needs_attention like 'Se cobró dos veces%' then needs_attention else null end,
+        updated_at = now()
       where id = $1`,
     [w.id, r.id, externalId, r.order_number],
   );
@@ -548,6 +565,7 @@ export async function getTracking(token: string): Promise<TrackingView | null> {
     routeStartedAt: w.route_started_at ? new Date(w.route_started_at).toISOString() : null,
     deliveredAt: w.delivered_at ? new Date(w.delivered_at).toISOString() : null,
     payBy: w.status === "awaiting_payment" ? paymentDeadline(w.created_at).toISOString() : null,
+    paidWaiting: w.payment_status === "paid" && !w.sent_to_pos_at && w.status !== "delivered",
     payments: {
       mercadopago: mpConfigured(),
       stripe: stripeConfigured(),
@@ -597,7 +615,10 @@ export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
   const { rows } = await db().query(
     `select w.*, o.status as pos_status, o.order_number as live_number
        from web_orders w left join orders o on o.id = w.pos_order_id
-      where w.created_at > now() - interval '36 hours'
+      where (w.created_at > now() - interval '36 hours'
+             -- pagados que no han llegado a cocina, o con alerta: siempre visibles
+             or (w.payment_status = 'paid' and w.sent_to_pos_at is null and w.status <> 'delivered')
+             or w.needs_attention is not null)
         and not (w.status = 'awaiting_payment' and w.created_at < now() - interval '3 hours')
       order by w.created_at desc
       limit 200`,

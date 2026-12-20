@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 /** La página pregunta cada par de segundos si ya llegó su mensaje de WhatsApp. */
 export async function GET(req: NextRequest) {
   try {
-    const t = verifyToken<{ v: string; c?: string }>(req.cookies.get(WA_VERIFY_COOKIE)?.value);
+    const t = verifyToken<{ v: string; c?: string }>("wav", req.cookies.get(WA_VERIFY_COOKIE)?.value);
     if (!t?.v) return ok({ status: "none" });
     const r = await checkWaVerification(t.v, t.c ?? null);
     if (r.status === "pending") {
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
     }
     if (r.status !== "verified") return ok({ status: r.status });
     const res = ok({ status: "verified", phone: r.phone, waName: r.waName, customer: profileFor(req, r.phone, r.customer) });
-    res.cookies.set(PHONE_COOKIE, signToken({ p: r.phone }, PHONE_COOKIE_TTL), { ...cookieBase, maxAge: PHONE_COOKIE_TTL });
+    res.cookies.set(PHONE_COOKIE, signToken("phone", { p: r.phone }, PHONE_COOKIE_TTL), { ...cookieBase, maxAge: PHONE_COOKIE_TTL });
     res.cookies.set(WA_VERIFY_COOKIE, "", { ...cookieBase, maxAge: 0 });
     return res;
   } catch (e) {
