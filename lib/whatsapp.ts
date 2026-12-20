@@ -3,8 +3,9 @@ export const RESTAURANT = {
   whatsappDisplay: "(639) 190 0932",
   // E.164 MX format
   whatsappE164: "526391900932",
-  city: "Chihuahua",
-  address: "Chihuahua, Chih. (pide por WhatsApp para detalles)",
+  city: "Cd. Delicias, Chih.",
+  address: "Calle 3a Oriente s/n, Plaza AMDA, Cd. Delicias, Chih.",
+  mapsUrl: "https://www.google.com/maps/search/?api=1&query=Plaza%20AMDA%20Calle%203a%20Oriente%20Delicias%20Chihuahua",
   hours: "Lun–Dom · 19:00 – 02:00",
-  delivery: "DiDi Food",
+  delivery: "A domicilio en Delicias (hasta 10 km)",
 };

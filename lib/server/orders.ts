@@ -1,7 +1,9 @@
 import "server-only";
+import { notifyLater } from "./notify";
+import { checkDeliveryZone } from "@/lib/zone";
 import type { PoolClient } from "pg";
 import { db, withTx } from "./db";
-import { fetchPosMenu, isSoldOut, storeStatus, type PosMenuRow } from "./menu";
+import { fetchPosMenu, isDayOpen, isSoldOut, missingStock, storeStatus, type PosMenuRow } from "./menu";
 import { publicCode, randomToken } from "./security";
 import { computeTotals, normalizePhone } from "@/lib/pricing";
 import { POS_CATEGORY_MAP, PRESENTATION } from "@/lib/menu";
@@ -11,8 +13,8 @@ import type {
   TrackingView,
   WebOrderStatus,
 } from "@/lib/types";
-import { mpConfigured } from "./payments/mercadopago";
-import { stripeConfigured } from "./payments/stripe";
+import { expirePreference, mpConfigured } from "./payments/mercadopago";
+import { stripe, stripeConfigured } from "./payments/stripe";
 
 export class OrderError extends Error {
   constructor(
@@ -28,23 +30,22 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_LINES = 30;
 const MAX_QTY = 30;
 
+/** Minutos que tiene el cliente para pagar en línea; después el pedido se cancela solo. */
+export const PAYMENT_WINDOW_MIN = 30;
+/** Margen para pagos que se iniciaron a tiempo y se confirman un poco después. */
+const LATE_GRACE_MIN = 15;
+/** Un pago que llega más tarde que esto ya no se manda solo a cocina. */
+const AUTO_PUSH_MAX_HOURS = 3;
+
+export function paymentDeadline(createdAt: Date | string): Date {
+  return new Date(new Date(createdAt).getTime() + PAYMENT_WINDOW_MIN * 60_000);
+}
+
 function clean(s: unknown, max: number): string {
   return typeof s === "string" ? s.replace(/\s+/g, " ").trim().slice(0, max) : "";
 }
 
-function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLng = ((lng2 - lng1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
-}
 
-export function mapsRequired(): boolean {
-  return Boolean(process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY);
-}
 
 // =====================================================================
 // Crear pedido web
@@ -52,7 +53,14 @@ export function mapsRequired(): boolean {
 export async function createWebOrder(
   input: CreateOrderInput,
   verifiedPhone: string | null,
-): Promise<{ token: string; code: string; requiresPayment: boolean }> {
+): Promise<{ token: string; code: string; requiresPayment: boolean; id: string; duplicate?: boolean }> {
+  // Reintento del mismo envío (se cayó la conexión): regresamos el pedido ya creado
+  const requestId = typeof input.requestId === "string" && UUID_RE.test(input.requestId) ? input.requestId : null;
+  if (requestId) {
+    const prev = await findByRequestId(requestId);
+    if (prev) return prev;
+  }
+
   const mode = input.mode === "delivery" ? "delivery" : input.mode === "pickup" ? "pickup" : null;
   if (!mode) throw new OrderError("Elige si es para recoger o a domicilio.");
 
@@ -74,6 +82,7 @@ export async function createWebOrder(
   const extrasById = new Map(extras.filter((e) => e.available).map((e) => [e.id, e]));
 
   const lines: OrderSnapshotLine[] = [];
+  const stockLines: { row: PosMenuRow; qty: number }[] = [];
   let subtotal = 0;
   for (const l of input.lines) {
     const row = byId.get(String(l.itemId));
@@ -85,6 +94,7 @@ export async function createWebOrder(
       throw new OrderError(`Se nos acabó: ${PRESENTATION[row.id]?.name ?? row.name}.`, "SOLD_OUT", 409);
     }
     if (!Number.isFinite(qty) || qty < 1 || qty > MAX_QTY) throw new OrderError("Cantidad inválida.");
+    stockLines.push({ row, qty });
     const allowsExtras = POS_CATEGORY_MAP[row.category] !== "bebidas";
     const lineExtras = (allowsExtras ? [...new Set(l.extraIds ?? [])] : [])
       .map((id) => extrasById.get(String(id)))
@@ -102,11 +112,21 @@ export async function createWebOrder(
     });
   }
 
+  const short = missingStock(stockLines, stock);
+  if (short) {
+    throw new OrderError(
+      `No nos alcanza para tantos: ${PRESENTATION[short.id]?.name ?? short.name}. Baja la cantidad.`,
+      "SOLD_OUT",
+      409,
+    );
+  }
+
   const totals = computeTotals(subtotal, mode);
 
-  // Pedidos sin pago en línea → el celular debe estar confirmado por SMS
-  if (!totals.online && verifiedPhone !== phone) {
-    throw new OrderError("Confirma tu celular con el código que te enviamos.", "PHONE_NOT_VERIFIED", 401);
+  // Pedidos sin pago en línea → el celular debe estar confirmado (WhatsApp o SMS)
+  const verified = verifiedPhone === phone;
+  if (!totals.online && !verified) {
+    throw new OrderError("Confirma tu celular para hacer tu pedido.", "PHONE_NOT_VERIFIED", 401);
   }
 
   let address: string | null = null;
@@ -120,63 +140,84 @@ export async function createWebOrder(
     const la = Number(input.lat);
     const ln = Number(input.lng);
     const hasPin = input.lat != null && input.lng != null && Number.isFinite(la) && Number.isFinite(ln) && Math.abs(la) <= 90 && Math.abs(ln) <= 180;
-    if (hasPin) {
-      lat = la;
-      lng = ln;
-    } else if (mapsRequired()) {
-      throw new OrderError("Marca tu ubicación en el mapa.");
-    }
-    const rLat = Number(process.env.RESTAURANT_LAT);
-    const rLng = Number(process.env.RESTAURANT_LNG);
-    const maxKm = Number(process.env.DELIVERY_MAX_KM);
-    if (lat != null && lng != null && rLat && rLng && maxKm > 0) {
-      const km = haversineKm(rLat, rLng, lat, lng);
-      if (km > maxKm) {
-        throw new OrderError(`Lo sentimos, tu ubicación está fuera de nuestra zona de entrega (${maxKm} km).`, "OUT_OF_ZONE", 422);
-      }
-    }
+    // Siempre se pide la ubicación: así el repartidor tiene el mapa y validamos la zona
+    if (!hasPin) throw new OrderError("Marca tu ubicación en el mapa.", "PIN_REQUIRED");
+    lat = la;
+    lng = ln;
+    const zone = checkDeliveryZone({ lat, lng });
+    if (!zone.ok) throw new OrderError(zone.message, "OUT_OF_ZONE", 422);
   }
 
   const notes = clean(input.notes, 300) || null;
   const token = randomToken(24);
   const code = publicCode(6);
 
-  return withTx(async (c) => {
+  try {
+    return await withTx(async (c) => {
+    // Sólo quien confirmó el número puede cambiar los datos guardados de ese número
+    // (un pedido en línea sin confirmar no debe sobrescribir el perfil de otra persona).
     const cust = await c.query(
       `insert into web_customers (phone, name, last_address, last_address_refs, last_lat, last_lng)
        values ($1, $2, $3, $4, $5, $6)
        on conflict (phone) do update set
-         name = excluded.name,
-         last_address = coalesce(excluded.last_address, web_customers.last_address),
-         last_address_refs = case when excluded.last_address is not null then excluded.last_address_refs else web_customers.last_address_refs end,
-         last_lat = coalesce(excluded.last_lat, web_customers.last_lat),
-         last_lng = coalesce(excluded.last_lng, web_customers.last_lng),
+         name = case when $7 then excluded.name else coalesce(web_customers.name, excluded.name) end,
+         last_address = case when $7 then coalesce(excluded.last_address, web_customers.last_address)
+                             else web_customers.last_address end,
+         last_address_refs = case when $7 and excluded.last_address is not null then excluded.last_address_refs
+                                  else web_customers.last_address_refs end,
+         last_lat = case when $7 then coalesce(excluded.last_lat, web_customers.last_lat) else web_customers.last_lat end,
+         last_lng = case when $7 then coalesce(excluded.last_lng, web_customers.last_lng) else web_customers.last_lng end,
          updated_at = now()
        returning id`,
-      [phone, name, address, addressRefs, lat, lng],
+      [phone, name, address, addressRefs, lat, lng, verified],
     );
 
     const ins = await c.query(
       `insert into web_orders (
          public_code, tracking_token, customer_id, customer_name, customer_phone, phone_verified,
          fulfillment, items, subtotal, delivery_fee, total,
-         payment_method, payment_status, address_text, address_refs, lat, lng, notes, status)
-       values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,'pending',$13,$14,$15,$16,$17,$18)
+         payment_method, payment_status, address_text, address_refs, lat, lng, notes, status, client_request_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,'pending',$13,$14,$15,$16,$17,$18,$19)
        returning id`,
       [
-        code, token, cust.rows[0].id, name, phone, verifiedPhone === phone,
+        code, token, cust.rows[0].id, name, phone, verified,
         mode, JSON.stringify(lines), totals.subtotal, totals.deliveryFee, totals.total,
         totals.online ? "online" : "cash",
         address, addressRefs, lat, lng, notes,
         totals.online ? "awaiting_payment" : "received",
+        requestId,
       ],
     );
 
     if (!totals.online) {
       await pushToPos(c, ins.rows[0].id);
     }
-    return { token, code, requiresPayment: totals.online };
-  });
+    return { token, code, requiresPayment: totals.online, id: ins.rows[0].id as string };
+    });
+  } catch (e) {
+    // Dos envíos simultáneos del mismo pedido: el segundo regresa el primero
+    if (requestId && (e as { code?: string }).code === "23505") {
+      const prev = await findByRequestId(requestId);
+      if (prev) return prev;
+    }
+    throw e;
+  }
+}
+
+async function findByRequestId(requestId: string) {
+  const { rows } = await db().query(
+    `select id, tracking_token, public_code, payment_method from web_orders where client_request_id = $1`,
+    [requestId],
+  );
+  const w = rows[0];
+  if (!w) return null;
+  return {
+    token: w.tracking_token as string,
+    code: w.public_code as string,
+    requiresPayment: w.payment_method === "online",
+    id: w.id as string,
+    duplicate: true,
+  };
 }
 
 // =====================================================================
@@ -197,11 +238,13 @@ function toPosSnapshot(row: PosMenuRow) {
   };
 }
 
-export async function pushToPos(c: PoolClient, webOrderId: string): Promise<void> {
+/** Regresa true si lo mandó ahora (false si ya estaba en el sistema). */
+export async function pushToPos(c: PoolClient, webOrderId: string): Promise<boolean> {
   const { rows } = await c.query(`select * from web_orders where id = $1 for update`, [webOrderId]);
   const w = rows[0];
   if (!w) throw new OrderError("Pedido no encontrado", "NOT_FOUND", 404);
-  if (w.pos_order_id) return;
+  // sent_to_pos_at sobrevive aunque el sistema borre el pedido al cerrar el día
+  if (w.pos_order_id || w.sent_to_pos_at) return false;
 
   const lines = w.items as OrderSnapshotLine[];
   const menuRes = await c.query(
@@ -233,25 +276,10 @@ export async function pushToPos(c: PoolClient, webOrderId: string): Promise<void
     };
   });
 
-  const deliveryFee = Number(w.delivery_fee);
-  if (deliveryFee > 0) {
-    items.push({
-      position: items.length,
-      menu_item_id: null,
-      menu_item_snapshot: {
-        id: "web-envio", name: "Envío a domicilio", category: "envio", price: deliveryFee,
-        available: true, ingredients: [], preparationTime: 0, recipe: [],
-      },
-      quantity: 1,
-      notes: null,
-      extras: [],
-      is_additional: false,
-      item_uid: `${externalId}-envio`,
-    });
-  }
-
+  // El envío ($35) NO entra al sistema/caja: es del repartidor. Se guarda en
+  // web_orders.delivery_fee y se cuenta en las estadísticas del back office.
   const prep = lines.reduce((t, l) => t + (menuById.get(l.itemId)?.preparation_time ?? 5) * l.qty, 0) + 1;
-  const total = Number(w.total);
+  const total = Number(w.subtotal);
   const paidOnline = w.payment_method === "online" && w.payment_status === "paid";
   const nowIso = new Date().toISOString();
 
@@ -297,8 +325,8 @@ export async function pushToPos(c: PoolClient, webOrderId: string): Promise<void
   await c.query(
     `update web_orders set
         pos_order_id = $2, pos_external_id = $3, pos_order_number = $4, sent_to_pos_at = now(),
-        status = case when status = 'awaiting_payment' then 'received' else status end,
-        updated_at = now()
+        status = case when status in ('awaiting_payment', 'cancelled') then 'received' else status end,
+        cancelled_at = null, needs_attention = null, updated_at = now()
       where id = $1`,
     [w.id, r.id, externalId, r.order_number],
   );
@@ -306,8 +334,9 @@ export async function pushToPos(c: PoolClient, webOrderId: string): Promise<void
     `update web_customers set orders_count = orders_count + 1, total_spent = total_spent + $2,
             last_order_at = now(), updated_at = now()
       where id = $1`,
-    [w.customer_id, total],
+    [w.customer_id, Number(w.total)],
   );
+  return true;
 }
 
 // =====================================================================
@@ -320,11 +349,14 @@ export async function markPaid(
   amount: number,
 ): Promise<{ ok: boolean; reason?: string }> {
   if (!UUID_RE.test(webOrderId)) return { ok: false, reason: "not_found" };
-  return withTx(async (c) => {
+  const accepting = storeStatus(await isDayOpen()).acceptingOrders;
+
+  // 1) Registrar el pago en su propia transacción: aunque falle el envío al
+  //    sistema, el cobro queda guardado y el reintento del webhook lo manda.
+  const step = await withTx<{ ok: boolean; reason?: string; push?: boolean }>(async (c) => {
     const { rows } = await c.query(`select * from web_orders where id = $1 for update`, [webOrderId]);
     const w = rows[0];
     if (!w) return { ok: false, reason: "not_found" };
-    if (w.status === "cancelled") return { ok: false, reason: "cancelled" };
     if (Math.abs(Number(w.total) - amount) > 0.01) {
       await c.query(
         `insert into web_payment_events (web_order_id, provider, event_type, payload)
@@ -333,17 +365,114 @@ export async function markPaid(
       );
       return { ok: false, reason: "amount_mismatch" };
     }
-    if (w.payment_status !== "paid") {
+
+    if (w.payment_status === "paid") {
+      if (w.payment_provider_ref && w.payment_provider_ref !== ref) {
+        // Otro cobro distinto para el mismo pedido (pagó dos veces)
+        const seen = await c.query(
+          `select 1 from web_payment_events where web_order_id = $1 and event_type = 'duplicate_payment' and payload->>'ref' = $2`,
+          [w.id, ref],
+        );
+        if (!seen.rowCount) {
+          await c.query(
+            `insert into web_payment_events (web_order_id, provider, event_type, payload)
+             values ($1, $2, 'duplicate_payment', $3::jsonb)`,
+            [w.id, provider, JSON.stringify({ ref, amount, first: w.payment_provider_ref })],
+          );
+          await c.query(
+            `update web_orders set needs_attention = $2, updated_at = now() where id = $1`,
+            [w.id, `Se cobró dos veces (${provider} ${ref}). Revisa en ${provider === "stripe" ? "Stripe" : "Mercado Pago"} y avisa al cliente.`],
+          );
+        }
+      }
+      // Reintento después de un fallo al mandarlo al sistema
+      return { ok: true, push: !w.sent_to_pos_at && w.status !== "cancelled" && !w.needs_attention };
+    }
+
+    const ageHours = (Date.now() - new Date(w.created_at).getTime()) / 3_600_000;
+    let attention: string | null = null;
+    if (!accepting) attention = "Pagó con el día cerrado. Contacta al cliente; cuando abras, toca «Mandar a cocina».";
+    else if (ageHours > AUTO_PUSH_MAX_HOURS) attention = `Pagó ${Math.round(ageHours)} h después de pedir. Confirma con el cliente y toca «Mandar a cocina».`;
+    else if (w.status === "cancelled") {
+      // Se canceló mientras pagaba: ya pagó y no hay devoluciones → se prepara.
       await c.query(
-        `update web_orders set payment_status = 'paid', payment_provider = $2,
-                payment_provider_ref = $3, paid_at = now(), updated_at = now()
-          where id = $1`,
-        [w.id, provider, ref],
+        `insert into web_payment_events (web_order_id, provider, event_type, payload)
+         values ($1, $2, 'paid_after_cancel', $3::jsonb)`,
+        [w.id, provider, JSON.stringify({ ref, amount })],
       );
     }
-    await pushToPos(c, w.id);
-    return { ok: true };
+
+    await c.query(
+      `update web_orders set payment_status = 'paid', payment_provider = $2, payment_provider_ref = $3,
+              paid_at = now(), needs_attention = $4,
+              status = case when status in ('awaiting_payment', 'cancelled') then 'received' else status end,
+              cancelled_at = null, updated_at = now()
+        where id = $1`,
+      [w.id, provider, ref, attention],
+    );
+    return { ok: true, push: !attention };
   });
+  if (!step.ok || !step.push) return { ok: step.ok, reason: step.reason };
+
+  // 2) Mandarlo al sistema Dogos El Alex
+  const pushed = await withTx((c) => pushToPos(c, webOrderId));
+  if (pushed) notifyLater(webOrderId, "received");
+  return { ok: true };
+}
+
+/** El repartidor manda a cocina un pedido pagado que quedó en espera (pago tardío o con el día cerrado). */
+export async function sendToKitchen(id: string): Promise<void> {
+  if (!storeStatus(await isDayOpen()).acceptingOrders) {
+    throw new OrderError("Abre el día en el sistema antes de mandarlo a cocina.", "CLOSED", 409);
+  }
+  const pushed = await withTx(async (c) => {
+    const { rows } = await c.query(`select * from web_orders where id = $1 for update`, [id]);
+    const w = rows[0];
+    if (!w || w.payment_status !== "paid" || w.sent_to_pos_at || w.status === "delivered") {
+      throw new OrderError("Este pedido no está en espera.", "INVALID_STATE", 409);
+    }
+    return pushToPos(c, id);
+  });
+  if (pushed) notifyLater(id, "received");
+}
+
+/** Revisa que todavía se pueda pagar en línea este pedido. */
+export async function assertPayable(w: Record<string, unknown> & { created_at: Date }): Promise<void> {
+  if (w.payment_method !== "online" || w.payment_status === "paid" || w.status !== "awaiting_payment") {
+    throw new OrderError("Este pedido ya no necesita pago.", "INVALID_STATE", 409);
+  }
+  if (Date.now() > paymentDeadline(w.created_at).getTime()) {
+    throw new OrderError("Se terminó el tiempo para pagar este pedido. Haz tu pedido de nuevo.", "PAYMENT_EXPIRED", 409);
+  }
+  if (!storeStatus(await isDayOpen()).acceptingOrders) {
+    throw new OrderError("Por ahora estamos cerrados. ¡Te esperamos en nuestro horario!", "CLOSED", 409);
+  }
+}
+
+/** Deja de aceptar el pago en Stripe / Mercado Pago (al cancelar o vencer). Nunca lanza. */
+async function stopProviderPayment(provider: string | null, ref: string | null): Promise<void> {
+  try {
+    if (provider === "stripe" && ref?.startsWith("pi_") && stripeConfigured()) {
+      const pi = await stripe().paymentIntents.retrieve(ref);
+      if (!["succeeded", "canceled", "processing"].includes(pi.status)) await stripe().paymentIntents.cancel(ref);
+    } else if (provider === "mercadopago" && ref && mpConfigured()) {
+      await expirePreference(ref);
+    }
+  } catch (e) {
+    console.error("stopProviderPayment", provider, e);
+  }
+}
+
+/** Cancela los pedidos en línea que no se pagaron a tiempo. */
+export async function expireUnpaidOrders(): Promise<void> {
+  const { rows } = await db().query(
+    `update web_orders set status = 'cancelled', cancelled_at = now(), updated_at = now()
+      where status = 'awaiting_payment' and payment_status <> 'paid'
+        and created_at < now() - make_interval(mins => $1)
+      returning payment_provider, payment_provider_ref`,
+    [PAYMENT_WINDOW_MIN + LATE_GRACE_MIN],
+  );
+  await Promise.all(rows.map((r) => stopProviderPayment(r.payment_provider, r.payment_provider_ref)));
 }
 
 export async function getOrderForPayment(token: string) {
@@ -352,8 +481,10 @@ export async function getOrderForPayment(token: string) {
 }
 
 export async function setPaymentRef(id: string, provider: string, ref: string) {
+  // Nunca pisar los datos de un pago ya confirmado
   await db().query(
-    `update web_orders set payment_provider = $2, payment_provider_ref = $3, updated_at = now() where id = $1`,
+    `update web_orders set payment_provider = $2, payment_provider_ref = $3, updated_at = now()
+      where id = $1 and payment_status <> 'paid' and status = 'awaiting_payment'`,
     [id, provider, ref],
   );
 }
@@ -390,6 +521,7 @@ export function effectiveStatus(webStatus: WebOrderStatus, posStatus: string | n
 
 export async function getTracking(token: string): Promise<TrackingView | null> {
   if (!token || token.length > 64) return null;
+  await expireUnpaidOrders();
   const { rows } = await db().query(
     `select w.*, o.status as pos_status, o.order_number as live_number
        from web_orders w left join orders o on o.id = w.pos_order_id
@@ -415,6 +547,7 @@ export async function getTracking(token: string): Promise<TrackingView | null> {
     createdAt: new Date(w.created_at).toISOString(),
     routeStartedAt: w.route_started_at ? new Date(w.route_started_at).toISOString() : null,
     deliveredAt: w.delivered_at ? new Date(w.delivered_at).toISOString() : null,
+    payBy: w.status === "awaiting_payment" ? paymentDeadline(w.created_at).toISOString() : null,
     payments: {
       mercadopago: mpConfigured(),
       stripe: stripeConfigured(),
@@ -454,9 +587,13 @@ export interface BackofficeOrder {
   createdAt: string;
   routeStartedAt: string | null;
   deliveredAt: string | null;
+  /** Ya está en el sistema Dogos El Alex (cocina). */
+  sentToPos: boolean;
+  needsAttention: string | null;
 }
 
 export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
+  await expireUnpaidOrders();
   const { rows } = await db().query(
     `select w.*, o.status as pos_status, o.order_number as live_number
        from web_orders w left join orders o on o.id = w.pos_order_id
@@ -489,42 +626,47 @@ export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
     createdAt: new Date(w.created_at).toISOString(),
     routeStartedAt: w.route_started_at ? new Date(w.route_started_at).toISOString() : null,
     deliveredAt: w.delivered_at ? new Date(w.delivered_at).toISOString() : null,
+    sentToPos: Boolean(w.sent_to_pos_at),
+    needsAttention: w.needs_attention ?? null,
   }));
 }
 
 export async function startRoute(id: string): Promise<void> {
   const res = await db().query(
     `update web_orders set status = 'on_the_way', route_started_at = coalesce(route_started_at, now()), updated_at = now()
-      where id = $1 and fulfillment = 'delivery' and pos_order_id is not null
+      where id = $1 and fulfillment = 'delivery' and sent_to_pos_at is not null
         and status in ('received','preparing','ready')
       returning id`,
     [id],
   );
   if (res.rowCount === 0) throw new OrderError("Este pedido no se puede poner en camino.", "INVALID_STATE", 409);
+  notifyLater(id, "on_the_way");
 }
 
 /** Marca entregado y cierra el pedido en el sistema (cobro en efectivo si aplica). */
 export async function markDelivered(id: string): Promise<void> {
   await withTx(async (c) => {
-    const { rows } = await c.query(
-      `select w.*, o.status as pos_status, o.external_id as pos_ext
-         from web_orders w left join orders o on o.id = w.pos_order_id
-        where w.id = $1 for update of w`,
-      [id],
-    );
+    const { rows } = await c.query(`select * from web_orders where id = $1 for update`, [id]);
     const w = rows[0];
     if (!w) throw new OrderError("Pedido no encontrado", "NOT_FOUND", 404);
-    if (w.status === "cancelled" || !w.pos_order_id) {
+    if (w.status === "cancelled" || !w.sent_to_pos_at) {
       throw new OrderError("Este pedido no se puede marcar como entregado.", "INVALID_STATE", 409);
     }
-    if (w.pos_ext && w.pos_status && w.pos_status !== "completed") {
-      if (w.pos_status === "pending") {
-        await c.query(`select change_order_status($1, 'ready', now(), null::jsonb)`, [w.pos_ext]);
+    // Leer el pedido del sistema DESPUÉS del candado (estado actual, no uno viejo).
+    // Si el sistema ya lo borró (cierre del día), sólo se marca entregado aquí.
+    const posRes = w.pos_order_id
+      ? await c.query(`select status, external_id, total::float8 as total from orders where id = $1 for update`, [w.pos_order_id])
+      : { rows: [] as { status: string; external_id: string; total: number }[] };
+    const pos = posRes.rows[0];
+    if (pos?.external_id && pos.status !== "completed") {
+      if (pos.status === "pending") {
+        await c.query(`select change_order_status($1, 'ready', now(), null::jsonb)`, [pos.external_id]);
       }
       if (w.payment_status === "paid") {
-        await c.query(`select change_order_status($1, 'completed', now(), null::jsonb)`, [w.pos_ext]);
+        await c.query(`select change_order_status($1, 'completed', now(), null::jsonb)`, [pos.external_id]);
       } else {
-        // Cobro en efectivo al entregar → el pedido queda pagado y completado en el sistema
+        // Cobro en efectivo al entregar → el pedido queda pagado y completado en el sistema.
+        // A caja va sólo el total del sistema (productos); el envío se lo queda el repartidor.
         const itemsRes = await c.query(
           `select position, quantity from order_items where order_id = $1 order by position`,
           [w.pos_order_id],
@@ -534,13 +676,13 @@ export async function markDelivered(id: string): Promise<void> {
           id: `web-cash-${w.id}`,
           units,
           itemIndices: units.map((u) => u.itemIndex),
-          amount: Number(w.total),
+          amount: Number(pos.total ?? w.subtotal),
           method: "cash",
           timestamp: new Date().toISOString(),
           paidUnits: Object.fromEntries(units.map((u) => [u.itemIndex, u.quantity])),
           paidItemIndices: units.map((u) => u.itemIndex),
         };
-        await c.query(`select add_payment($1, $2::jsonb)`, [w.pos_ext, JSON.stringify(payment)]);
+        await c.query(`select add_payment($1, $2::jsonb)`, [pos.external_id, JSON.stringify(payment)]);
       }
     }
     await c.query(
@@ -556,12 +698,15 @@ export async function markDelivered(id: string): Promise<void> {
 export async function cancelUnpaid(id: string): Promise<void> {
   const res = await db().query(
     `update web_orders set status = 'cancelled', cancelled_at = now(), updated_at = now()
-      where id = $1 and pos_order_id is null and status = 'awaiting_payment' returning id`,
+      where id = $1 and sent_to_pos_at is null and status = 'awaiting_payment' and payment_status <> 'paid'
+      returning payment_provider, payment_provider_ref`,
     [id],
   );
   if (res.rowCount === 0) {
     throw new OrderError("Sólo se pueden cancelar aquí pedidos que aún no se pagan. Los demás, desde el sistema.", "INVALID_STATE", 409);
   }
+  // Que ya no se pueda pagar. Si de todos modos llega un pago, el pedido revive solo.
+  await stopProviderPayment(res.rows[0].payment_provider, res.rows[0].payment_provider_ref);
 }
 
 export interface CustomerRow {

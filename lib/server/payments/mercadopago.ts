@@ -28,8 +28,10 @@ export async function createPreference(opts: {
   phone: string;
   returnUrl: string;
   notificationUrl: string | null;
+  /** Hasta cuándo se puede pagar (el mismo límite que el pedido). */
+  expiresAt: Date;
 }): Promise<{ id: string; initPoint: string }> {
-  const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const expires = opts.expiresAt.toISOString();
   const body: Record<string, unknown> = {
     items: [
       {
@@ -79,8 +81,20 @@ export interface MpPayment {
 
 export async function getPayment(id: string): Promise<MpPayment | null> {
   const res = await fetch(`${API}/v1/payments/${encodeURIComponent(id)}`, { headers: headers(), cache: "no-store" });
+  // Error temporal de MP → lanzamos para responder 500 y que MP reintente la notificación
+  if (res.status === 429 || res.status >= 500) throw new Error(`Mercado Pago respondió ${res.status}`);
   if (!res.ok) return null;
   return res.json();
+}
+
+/** Deja de aceptar pagos en una preferencia (al cancelar o vencer el pedido). */
+export async function expirePreference(id: string): Promise<void> {
+  const res = await fetch(`${API}/checkout/preferences/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: headers(),
+    body: JSON.stringify({ expires: true, expiration_date_to: new Date().toISOString() }),
+  });
+  if (!res.ok) console.error("MP expire preference", res.status, await res.text().catch(() => ""));
 }
 
 export async function findApprovedPayment(externalReference: string): Promise<MpPayment | null> {

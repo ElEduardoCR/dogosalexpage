@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { cancelUnpaid, markDelivered, startRoute } from "@/lib/server/orders";
+import { cancelUnpaid, markDelivered, sendToKitchen, startRoute } from "@/lib/server/orders";
 import { fail, handleError, isAdmin, ok, readJson } from "@/lib/server/http";
 
 export const runtime = "nodejs";
@@ -21,6 +21,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         break;
       case "cancel":
         await cancelUnpaid(id);
+        break;
+      case "send_to_kitchen":
+        await sendToKitchen(id);
         break;
       default:
         return fail("Acción inválida.");

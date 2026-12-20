@@ -26,6 +26,8 @@ export interface CreateOrderInput {
   lat?: number | null;
   lng?: number | null;
   notes?: string;
+  /** Id único por intento de envío (evita pedidos duplicados al reintentar). */
+  requestId?: string;
 }
 
 export interface OrderSnapshotLine {
@@ -54,5 +56,7 @@ export interface TrackingView {
   createdAt: string;
   routeStartedAt: string | null;
   deliveredAt: string | null;
+  /** Límite para pagar en línea (sólo mientras espera el pago). */
+  payBy: string | null;
   payments: { mercadopago: boolean; stripe: boolean; mock: boolean };
 }

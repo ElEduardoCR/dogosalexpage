@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bike, CheckCircle2, ChevronDown, Copy, LogOut, MapPin, Navigation, Phone, RefreshCw, Store, Users, XCircle,
+  AlertTriangle, BarChart3, Bike, ChefHat, CheckCircle2, ChevronDown, Copy, LogOut, MapPin, Navigation, Phone, RefreshCw, Store, Users, XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { BackofficeOrder } from "@/lib/server/orders";
@@ -32,6 +32,7 @@ const STATUS_COLOR: Record<WebOrderStatus, string> = {
 };
 
 type Tab = "delivery" | "pickup" | "all";
+type Action = "start_route" | "delivered" | "cancel" | "send_to_kitchen";
 
 export function mapsUrl(o: Pick<BackofficeOrder, "lat" | "lng" | "addressText">): string {
   if (o.lat != null && o.lng != null) {
@@ -40,9 +41,19 @@ export function mapsUrl(o: Pick<BackofficeOrder, "lat" | "lng" | "addressText">)
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addressText ?? "")}`;
 }
 
+// Un solo AudioContext, activado con el primer toque (iPhone/Chrome bloquean el sonido
+// si no lo inicia el usuario). Antes se creaba uno por pitido y nunca sonaba en iPhone.
+let audio: AudioContext | null = null;
+function unlockAudio() {
+  try {
+    audio ??= new AudioContext();
+    if (audio.state === "suspended") void audio.resume();
+  } catch {}
+}
 function beep() {
   try {
-    const ctx = new AudioContext();
+    const ctx = audio;
+    if (!ctx || ctx.state !== "running") return;
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.connect(g);
@@ -67,6 +78,7 @@ export function DeliveryBoard() {
     try {
       const res = await fetch("/api/admin/orders", { cache: "no-store" });
       if (res.status === 401) return window.location.reload();
+      if (!res.ok) return; // falla temporal: dejamos la lista como está (sin falsas alertas)
       const d = await res.json();
       const list: BackofficeOrder[] = d.orders ?? [];
       const ids = new Set(list.filter((o) => o.status !== "awaiting_payment").map((o) => o.id));
@@ -86,13 +98,25 @@ export function DeliveryBoard() {
   useEffect(() => {
     load();
     const t = setInterval(load, 10_000);
-    return () => clearInterval(t);
+    window.addEventListener("pointerdown", unlockAudio);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("pointerdown", unlockAudio);
+    };
   }, [load]);
 
-  const act = async (o: BackofficeOrder, action: "start_route" | "delivered" | "cancel") => {
+  const act = async (o: BackofficeOrder, action: Action) => {
     if (action === "start_route" && o.status !== "ready" && !confirm("Cocina aún no lo marca como listo. ¿Iniciar viaje de todos modos?")) return;
-    if (action === "delivered" && o.paymentStatus !== "paid" && !confirm(`¿Ya cobraste ${formatMXN(o.total)} en efectivo?`)) return;
+    if (
+      action === "delivered" && o.paymentStatus !== "paid" &&
+      !confirm(
+        o.deliveryFee > 0
+          ? `¿Ya cobraste ${formatMXN(o.total)} en efectivo?\n\n${formatMXN(o.subtotal)} van a caja y ${formatMXN(o.deliveryFee)} de envío son tuyos.`
+          : `¿Ya cobraste ${formatMXN(o.total)} en efectivo?`,
+      )
+    ) return;
     if (action === "cancel" && !confirm("¿Cancelar este pedido sin pagar?")) return;
+    if (action === "send_to_kitchen" && !confirm("¿Ya hablaste con el cliente? El pedido entra a cocina ahora.")) return;
     setBusyId(o.id);
     try {
       const res = await fetch(`/api/admin/orders/${o.id}`, {
@@ -102,7 +126,12 @@ export function DeliveryBoard() {
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error);
-      toast.success(action === "start_route" ? "Viaje iniciado: el cliente ya ve «En camino»" : action === "delivered" ? "Pedido entregado" : "Pedido cancelado");
+      toast.success(
+        action === "start_route" ? "Viaje iniciado: el cliente ya ve «En camino»"
+          : action === "delivered" ? "Pedido entregado"
+          : action === "send_to_kitchen" ? "Enviado a cocina"
+          : "Pedido cancelado",
+      );
       await load();
     } catch (e) {
       toast.error((e as Error).message || "No se pudo actualizar");
@@ -138,6 +167,9 @@ export function DeliveryBoard() {
             <button onClick={load} className="rounded-full p-2 hover:bg-ink-700" aria-label="Actualizar">
               <RefreshCw className={cn("h-5 w-5", loading && "animate-spin")} />
             </button>
+            <Link href="/repartidor/estadisticas" className="rounded-full p-2 hover:bg-ink-700" aria-label="Estadísticas">
+              <BarChart3 className="h-5 w-5" />
+            </Link>
             <Link href="/repartidor/clientes" className="rounded-full p-2 hover:bg-ink-700" aria-label="Clientes">
               <Users className="h-5 w-5" />
             </Link>
@@ -199,15 +231,17 @@ function OrderCard({
 }: {
   o: BackofficeOrder;
   busy: boolean;
-  onAct: (o: BackofficeOrder, a: "start_route" | "delivered" | "cancel") => void;
+  onAct: (o: BackofficeOrder, a: Action) => void;
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(!compact);
   const time = new Date(o.createdAt).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
-  const canStart = o.fulfillment === "delivery" && ["received", "preparing", "ready"].includes(o.status) && o.posStatus !== null;
+  const canStart = o.fulfillment === "delivery" && ["received", "preparing", "ready"].includes(o.status) && o.sentToPos;
   const canDeliver =
-    (o.fulfillment === "delivery" && o.status === "on_the_way") ||
-    (o.fulfillment === "pickup" && ["received", "preparing", "ready"].includes(o.status));
+    o.sentToPos &&
+    ((o.fulfillment === "delivery" && o.status === "on_the_way") ||
+      (o.fulfillment === "pickup" && ["received", "preparing", "ready"].includes(o.status)));
+  const canSendToKitchen = o.paymentStatus === "paid" && !o.sentToPos && o.status !== "delivered";
   const fullAddress = [o.addressText, o.addressRefs].filter(Boolean).join(" · ");
 
   return (
@@ -298,20 +332,48 @@ function OrderCard({
 
           <div
             className={cn(
-              "flex items-center justify-between rounded-2xl px-4 py-3 font-bold",
+              "rounded-2xl px-4 py-3",
               o.paymentStatus === "paid" ? "bg-green-50 text-green-800" : "bg-amber-50 text-amber-900",
             )}
           >
-            <span>
-              {o.paymentStatus === "paid"
-                ? o.paymentMethod === "online" ? "Pagado en línea" : "Pagado"
-                : o.paymentMethod === "online" ? "Pago en línea pendiente" : "Cobrar en efectivo"}
-            </span>
-            <span className="font-display text-2xl">{formatMXN(o.total)}</span>
+            <div className="flex items-center justify-between font-bold">
+              <span>
+                {o.paymentStatus === "paid"
+                  ? o.paymentMethod === "online" ? "Pagado en línea" : "Pagado"
+                  : o.paymentMethod === "online" ? "Pago en línea pendiente" : "Cobrar en efectivo"}
+              </span>
+              <span className="font-display text-2xl">{formatMXN(o.total)}</span>
+            </div>
+            {o.fulfillment === "delivery" && (
+              <div className="mt-1 space-y-0.5 text-xs font-semibold opacity-80">
+                <div className="flex justify-between"><span>Productos (a caja)</span><span>{formatMXN(o.subtotal)}</span></div>
+                <div className="flex justify-between">
+                  <span>Envío (tuyo)</span>
+                  <span>{o.deliveryFee > 0 ? formatMXN(o.deliveryFee) : "Gratis"}</span>
+                </div>
+              </div>
+            )}
           </div>
+
+          {o.needsAttention && (
+            <div className="flex gap-2 rounded-2xl bg-red-50 p-3 text-sm font-semibold text-red-800">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{o.needsAttention}</span>
+            </div>
+          )}
 
           {!compact && (
             <div className="grid gap-2">
+              {canSendToKitchen && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onAct(o, "send_to_kitchen")}
+                  className="flex items-center justify-center gap-2 rounded-full bg-ink-900 py-4 text-base font-bold text-cream disabled:opacity-50"
+                >
+                  <ChefHat className="h-5 w-5" /> Mandar a cocina
+                </button>
+              )}
               {canStart && (
                 <button
                   type="button"
@@ -332,7 +394,7 @@ function OrderCard({
                   <CheckCircle2 className="h-5 w-5" /> {o.fulfillment === "delivery" ? "Entregado" : "Ya lo recogió"}
                 </button>
               )}
-              {o.status === "awaiting_payment" && (
+              {o.status === "awaiting_payment" && o.paymentStatus !== "paid" && (
                 <button
                   type="button"
                   disabled={busy}

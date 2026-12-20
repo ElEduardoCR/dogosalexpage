@@ -75,7 +75,7 @@ export const PRESENTATION: Record<string, Presentation> = {
   },
   "1764465831206": {
     name: "Dogotote",
-    description: "Nuestro hot dog XL signature. Para los que piden sin miedo. Generoso, contundente, inolvidable.",
+    description: "Doble salchicha de pavo, tocino gourmet, tomate, cebolla caramelizada, bañado en queso amarillo y aderezos.",
     image: "/images/dogotote.jpg",
     badge: "Signature",
   },
@@ -111,10 +111,8 @@ export const PRESENTATION: Record<string, Presentation> = {
     image: "/images/burger-aguacatosa.jpg",
     badge: "Bestseller",
   },
-  "1752360111697": {
-    description: "Carne 100% de res envuelta en lechuga fresca, sin pan.",
-    image: "/images/burger-sencilla.jpg",
-  },
+  "1752360111697": { hidden: true }, // Enlechugada: no se ofrece en la página
+  // Doble y Doble Especial usan la misma imagen
   "1751431956231": {
     description: "Doble carne 100% de res a la parrilla, queso, tomate, lechuga y aderezos.",
     image: "/images/burger-especial.jpg",
@@ -128,19 +126,19 @@ export const PRESENTATION: Record<string, Presentation> = {
     image: "/images/burger-monster.jpg",
     badge: "Signature",
   },
-  // Componentes sueltos del sistema: no se venden solos en la página
+  // No se venden solos
   "1754799400107": { hidden: true }, // Carne sola
   "1754799416624": { hidden: true }, // Winnie solo
   // ─── BEBIDAS ───────────────────────────────────────────
   "1751432076532": { description: "Bien fría, 600 ml.", image: "/images/bebida-coca.svg" },
-  "1751432149883": { description: "Coca-Cola chica, bien fría.", image: "/images/bebida-coca.svg" },
+  "1751432149883": { hidden: true }, // Coquita
   "1751432086232": { description: "El sabor de la nostalgia, bien fría.", image: "/images/bebida-manzana.svg" },
   "1751432107471": { description: "Refrescante y dulce, 600 ml.", image: "/images/bebida-elite.svg" },
   "1751761081220": { description: "Refrescante y dulce, 600 ml.", image: "/images/bebida-elite.svg" },
   "1751761092403": { description: "Refrescante y dulce, 600 ml.", image: "/images/bebida-elite.svg" },
   "1751432140883": { description: "Para refrescar el momento.", image: "/images/bebida-agua.svg" },
-  "1751432129616": { description: "Jugo con pulpa, bien frío.", image: "/images/bebida-agua.svg" },
-  "1751432118099": { description: "Té helado, bien frío.", image: "/images/bebida-agua.svg" },
+  "1751432129616": { hidden: true }, // Pulpy
+  "1751432118099": { hidden: true }, // Fuze Tea
 };
 
 export function formatMXN(n: number): string {

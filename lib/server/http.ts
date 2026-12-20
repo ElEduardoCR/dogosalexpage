@@ -1,7 +1,7 @@
 import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
 import { OrderError } from "./orders";
-import { ADMIN_COOKIE, PHONE_COOKIE, verifyToken } from "./security";
+import { ADMIN_COOKIE, KNOWN_DEVICE_COOKIE, PHONE_COOKIE, verifyToken } from "./security";
 
 export function ok<T>(data: T, init?: ResponseInit) {
   return NextResponse.json(data, { ...init, headers: { "Cache-Control": "no-store", ...(init?.headers ?? {}) } });
@@ -32,6 +32,17 @@ export function baseUrl(req: NextRequest): string {
 export function verifiedPhoneFrom(req: NextRequest): string | null {
   const t = verifyToken<{ p: string }>(req.cookies.get(PHONE_COOKIE)?.value);
   return t?.p ?? null;
+}
+
+export function knownDevicePhone(req: NextRequest): string | null {
+  const t = verifyToken<{ p: string }>(req.cookies.get(KNOWN_DEVICE_COOKIE)?.value);
+  return t?.p ?? null;
+}
+
+/** Datos guardados del cliente, sin dirección si este navegador nunca pidió con ese número. */
+export function profileFor<T extends { lastAddress: string | null } | null>(req: NextRequest, phone: string, c: T): T {
+  if (!c || knownDevicePhone(req) === phone) return c;
+  return { ...c, lastAddress: null, lastAddressRefs: null, lastLat: null, lastLng: null };
 }
 
 export function isAdmin(req: NextRequest): boolean {

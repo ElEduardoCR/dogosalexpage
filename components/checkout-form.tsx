@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { ArrowLeft, CheckCircle2, Loader2, Send, ShieldCheck, CreditCard, Banknote } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Loader2, Send, ShieldCheck, CreditCard, Banknote, MessageCircle } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
 import { computeTotals, formatPhone, normalizePhone } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { LocationPicker, type LatLng } from "./location-picker";
+import { checkDeliveryZone, DELIVERY_MAX_KM } from "@/lib/zone";
 import { useMenu } from "./menu-provider";
 
 interface KnownCustomer {
@@ -18,7 +19,8 @@ interface KnownCustomer {
   lastLng: number | null;
 }
 
-const MAPS_ON = Boolean(process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY);
+type VerifyMethod = "whatsapp" | "sms" | "dev";
+type WaPending = { code: string; link: string; shareContact?: boolean };
 
 export function CheckoutForm({
   onBack,
@@ -32,7 +34,11 @@ export function CheckoutForm({
   const subtotal = useCart((s) => s.subtotal());
   const { status } = useMenu();
   const totals = computeTotals(subtotal, mode);
-  const needsOtp = !totals.online;
+  // forceOtp: el servidor pidió confirmar el número (p. ej. cambió un precio y bajó de $200)
+  const [forceOtp, setForceOtp] = useState(false);
+  const needsOtp = !totals.online || forceOtp;
+  // Mismo id si se reintenta el envío tras perder la conexión → el servidor no duplica el pedido
+  const requestId = useRef<string | null>(null);
 
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
@@ -41,6 +47,9 @@ export function CheckoutForm({
   const [devCode, setDevCode] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "send" | "verify" | "submit">(null);
   const [resendIn, setResendIn] = useState(0);
+  const [method, setMethod] = useState<VerifyMethod>("dev");
+  const [wa, setWa] = useState<WaPending | null>(null);
+  const [waNote, setWaNote] = useState<string | null>(null);
 
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
@@ -65,11 +74,41 @@ export function CheckoutForm({
     if (c.lastLat != null && c.lastLng != null) setPin((p) => p ?? { lat: c.lastLat!, lng: c.lastLng! });
   };
 
-  // ¿Ya confirmó su celular en este dispositivo?
+  type WaStatus = {
+    status: "none" | "pending" | "expired" | "verified";
+    shareContact?: boolean;
+    code?: string | null;
+    link?: string | null;
+    phone?: string;
+    waName?: string | null;
+    customer?: KnownCustomer | null;
+  };
+  const applyWaVerified = (d: WaStatus) => {
+    if (!d.phone) return;
+    setPhone((typed) => {
+      const t = normalizePhone(typed);
+      if (t && t !== d.phone) setWaNote(`Usaremos el número de tu WhatsApp: ${formatPhone(d.phone!)}.`);
+      return d.phone!;
+    });
+    setVerifiedPhone(d.phone);
+    setWa(null);
+    applyCustomer(d.customer ?? null);
+    if (d.waName) setName((n) => n || String(d.waName).slice(0, 60));
+  };
+
+  // ¿Ya confirmó su celular en este dispositivo? ¿Dejó una confirmación por WhatsApp a medias?
   useEffect(() => {
+    fetch("/api/verify/whatsapp/status", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: WaStatus | null) => {
+        if (d?.status === "pending" && d.code && d.link) setWa({ code: d.code, link: d.link, shareContact: d.shareContact });
+        else if (d?.status === "verified") applyWaVerified(d);
+      })
+      .catch(() => {});
     fetch("/api/me", { cache: "no-store" })
       .then((r) => r.json())
-      .then((d: { phone: string | null; customer: KnownCustomer | null }) => {
+      .then((d: { phone: string | null; customer: KnownCustomer | null; verifyMethod?: VerifyMethod }) => {
+        if (d.verifyMethod) setMethod(d.verifyMethod);
         if (d.phone) {
           setVerifiedPhone(d.phone);
           setPhone(d.phone);
@@ -112,6 +151,60 @@ export function CheckoutForm({
     }
   };
 
+  // ── Confirmación por WhatsApp (gratis): el cliente nos manda el código ──
+  const startWhatsApp = async () => {
+    setBusy("send");
+    setError(null);
+    try {
+      const res = await fetch("/api/verify/whatsapp/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: normalized }),
+      });
+      const d = await res.json();
+      if (!res.ok) return setError(d.error ?? "No se pudo iniciar la confirmación.");
+      setWa({ code: d.code, link: d.link });
+    } catch {
+      setError("Sin conexión. Intenta de nuevo.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!wa) return;
+    let stop = false;
+    const check = async () => {
+      try {
+        const res = await fetch("/api/verify/whatsapp/status", { cache: "no-store" });
+        if (!res.ok) return;
+        const d: WaStatus = await res.json();
+        if (stop) return;
+        if (d.status === "verified") {
+          stop = true;
+          applyWaVerified(d);
+        } else if (d.status === "pending" && d.shareContact) {
+          setWa((w) => (w && !w.shareContact ? { ...w, shareContact: true } : w));
+        } else if (d.status === "expired" || d.status === "none") {
+          stop = true;
+          setWa(null);
+          setError("Se venció el código. Toca otra vez «Confirmar con WhatsApp».");
+        }
+      } catch {}
+    };
+    const t = setInterval(check, 2500);
+    const onFocus = () => check();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      stop = true;
+      clearInterval(t);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wa]);
+
   const verifyCode = async (value = code) => {
     if (value.length !== 6 || !normalized) return;
     setBusy("verify");
@@ -144,27 +237,34 @@ export function CheckoutForm({
     setPhone("");
     setOtpSent(false);
     setCode("");
+    setWa(null);
+    setWaNote(null);
   };
 
   const unlocked = !needsOtp || isVerified;
+  const zone = mode === "delivery" && pin ? checkDeliveryZone(pin) : null;
 
   const validation = useMemo(() => {
     if (!status.acceptingOrders) return "Estamos cerrados en este momento.";
     if (!phoneOk) return "Escribe tu celular a 10 dígitos.";
-    if (needsOtp && !isVerified) return "Confirma tu celular con el código.";
+    if (needsOtp && !isVerified) {
+      return method === "whatsapp" ? "Confirma tu número por WhatsApp." : "Confirma tu celular con el código.";
+    }
     if (name.trim().length < 2) return "Escribe tu nombre.";
     if (mode === "delivery") {
-      if (MAPS_ON && !pin) return "Marca tu ubicación en el mapa.";
+      if (!pin) return "Marca tu ubicación en el mapa.";
+      if (zone && !zone.ok) return zone.message;
       if (address.trim().length < 6) return "Escribe tu dirección (calle, número y colonia).";
     }
     return null;
-  }, [status.acceptingOrders, phoneOk, needsOtp, isVerified, name, mode, pin, address]);
+  }, [status.acceptingOrders, phoneOk, needsOtp, isVerified, method, name, mode, pin, address, zone]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (validation) return setError(validation);
     setBusy("submit");
     setError(null);
+    requestId.current ??= crypto.randomUUID();
     try {
       const res = await fetch("/api/orders", {
         method: "POST",
@@ -184,14 +284,20 @@ export function CheckoutForm({
           lat: mode === "delivery" ? pin?.lat ?? null : null,
           lng: mode === "delivery" ? pin?.lng ?? null : null,
           notes,
+          requestId: requestId.current,
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (d.code === "PHONE_NOT_VERIFIED") setVerifiedPhone(null);
+        if (res.status < 500) requestId.current = null; // no se creó: el siguiente envío es otro intento
+        if (d.code === "PHONE_NOT_VERIFIED") {
+          setVerifiedPhone(null);
+          setForceOtp(true);
+        }
         setError(d.error ?? "No se pudo crear el pedido.");
         return;
       }
+      requestId.current = null;
       onPlaced(d.token, d.code);
     } catch {
       setError("Sin conexión. Intenta de nuevo.");
@@ -215,11 +321,27 @@ export function CheckoutForm({
               Cambiar
             </button>
           </div>
+        ) : needsOtp && method === "whatsapp" ? (
+          <WhatsAppConfirm
+            phone={phone}
+            onPhone={(v) => {
+              setPhone(v);
+              setError(null);
+            }}
+            wa={wa}
+            busy={busy === "send"}
+            onStart={startWhatsApp}
+            onCancel={() => {
+              setWa(null);
+              fetch("/api/verify/whatsapp/status", { method: "DELETE" }).catch(() => {});
+            }}
+          />
         ) : (
           <>
             <div className="mt-1.5 flex gap-2">
               <input
                 type="tel"
+                aria-label="Tu celular"
                 inputMode="numeric"
                 autoComplete="tel-national"
                 value={phone}
@@ -260,6 +382,7 @@ export function CheckoutForm({
                 <input
                   inputMode="numeric"
                   autoComplete="one-time-code"
+                  aria-label="Código de 6 dígitos"
                   maxLength={6}
                   value={code}
                   onChange={(e) => {
@@ -284,6 +407,8 @@ export function CheckoutForm({
         )}
       </div>
 
+      {waNote && isVerified && <p className="-mt-3 text-xs text-ink-500">{waNote}</p>}
+
       {unlocked && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
           <div>
@@ -292,6 +417,7 @@ export function CheckoutForm({
               value={name}
               onChange={(e) => setName(e.target.value.slice(0, 60))}
               autoComplete="given-name"
+              aria-label="Tu nombre"
               placeholder="¿A nombre de quién?"
               className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
             />
@@ -308,7 +434,12 @@ export function CheckoutForm({
                     if (!addressTouched) setAddress(a);
                   }}
                 />
-                {MAPS_ON && (
+                {zone && !zone.ok ? (
+                  <p className="mt-1 rounded-xl bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{zone.message}</p>
+                ) : (
+                  <p className="mt-1 text-xs text-ink-500">Entregamos sólo en Cd. Delicias, hasta {DELIVERY_MAX_KM} km del local.</p>
+                )}
+                {process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY && (
                   <p className="mt-1 text-xs text-ink-500">Mueve el mapa hasta que el pin quede en tu puerta.</p>
                 )}
               </div>
@@ -321,6 +452,7 @@ export function CheckoutForm({
                     setAddressTouched(true);
                   }}
                   autoComplete="street-address"
+                  aria-label="Dirección escrita"
                   placeholder="Calle, número y colonia"
                   className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
                 />
@@ -331,6 +463,7 @@ export function CheckoutForm({
                   value={addressRefs}
                   onChange={(e) => setAddressRefs(e.target.value.slice(0, 200))}
                   placeholder="Casa azul, portón negro, junto a la tienda…"
+                  aria-label="Referencias de la dirección"
                   className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
                 />
               </div>
@@ -344,6 +477,7 @@ export function CheckoutForm({
               onChange={(e) => setNotes(e.target.value.slice(0, 300))}
               rows={2}
               placeholder="Algo que debamos saber"
+              aria-label="Notas del pedido"
               className="mt-1.5 w-full resize-none rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm text-ink-900 outline-none transition-colors focus:border-brand-500"
             />
           </div>
@@ -364,7 +498,7 @@ export function CheckoutForm({
           {totals.online ? (
             <>
               <CreditCard className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
-              Pedidos desde $200 se pagan en línea: Apple Pay, Google Pay o Mercado Pago.
+              Pedidos desde $200 se pagan en línea: Apple Pay, Google Pay o Mercado Pago. No hay cancelaciones ni devoluciones.
             </>
           ) : (
             <>
@@ -402,7 +536,91 @@ export function CheckoutForm({
           )}
         </motion.button>
       </div>
+      <p className="text-center text-[11px] text-ink-400">
+        Al pedir aceptas nuestro{" "}
+        <a href="/privacidad" target="_blank" className="underline">
+          aviso de privacidad
+        </a>
+        .
+      </p>
     </form>
+  );
+}
+
+function WhatsAppConfirm({
+  phone,
+  onPhone,
+  wa,
+  busy,
+  onStart,
+  onCancel,
+}: {
+  phone: string;
+  onPhone: (v: string) => void;
+  wa: WaPending | null;
+  busy: boolean;
+  onStart: () => void;
+  onCancel: () => void;
+}) {
+  if (wa) {
+    return (
+      <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mt-1.5 rounded-2xl border-2 border-[#25D366]/50 bg-[#25D366]/5 p-4">
+        <ol className="space-y-1 text-sm text-ink-700">
+          <li>
+            <b>1.</b> Toca el botón: se abre WhatsApp con el mensaje ya escrito.
+          </li>
+          <li>
+            <b>2.</b> Sólo envíalo y regresa a esta página: se confirma sola en unos segundos.
+          </li>
+        </ol>
+        <a
+          href={wa.link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-3 flex items-center justify-center gap-2 rounded-full bg-[#25D366] py-3 text-sm font-bold text-white"
+        >
+          <MessageCircle className="h-4 w-4" /> Enviar mensaje por WhatsApp
+        </a>
+        <p className="mt-3 flex items-center justify-center gap-2 text-xs text-ink-500">
+          <Loader2 className="h-3 w-3 animate-spin" />{" "}
+          {wa.shareContact ? (
+            <>En WhatsApp toca <b>«Compartir»</b> para mandarnos tu número.</>
+          ) : (
+            <>Esperando tu mensaje… código <b className="font-mono">{wa.code}</b></>
+          )}
+        </p>
+        <button type="button" onClick={onCancel} className="mx-auto mt-2 block text-xs font-semibold text-ink-400 underline">
+          Cancelar
+        </button>
+      </motion.div>
+    );
+  }
+  return (
+    <>
+      <input
+        type="tel"
+                aria-label="Tu celular"
+        inputMode="numeric"
+        autoComplete="tel-national"
+        value={phone}
+        onChange={(e) => onPhone(e.target.value)}
+        placeholder="10 dígitos"
+        className="mt-1.5 w-full rounded-2xl border-2 border-ink-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-500"
+      />
+      <button
+        type="button"
+        onClick={onStart}
+        disabled={busy || !normalizePhone(phone)}
+        className="mt-2 flex w-full items-center justify-center gap-2 rounded-full bg-[#25D366] py-3 text-sm font-bold text-white disabled:opacity-50"
+      >
+        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+        Confirmar con WhatsApp
+      </button>
+      <p className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-500">
+        <ShieldCheck className="h-3.5 w-3.5 text-brand-500" />
+        Nos mandas un mensaje ya escrito y queda confirmado. Gratis, sin códigos por SMS.
+      </p>
+    </>
   );
 }
 

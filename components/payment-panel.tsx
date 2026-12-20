@@ -1,11 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { loadStripe } from "@stripe/stripe-js";
+import { loadStripe, type StripeExpressCheckoutElementConfirmEvent } from "@stripe/stripe-js";
 import { Elements, ExpressCheckoutElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { Loader2, Lock, Wallet } from "lucide-react";
 import { formatMXN } from "@/lib/menu";
 import type { TrackingView } from "@/lib/types";
+import { RESTAURANT } from "@/lib/whatsapp";
+
+const waHelp = (code: string) =>
+  `https://wa.me/${RESTAURANT.whatsappE164}?text=${encodeURIComponent(`Hola, quiero pagar mi pedido ${code}`)}`;
 
 const PK = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 let stripePromise: ReturnType<typeof loadStripe> | null = null;
@@ -15,8 +19,12 @@ const getStripe = () => (stripePromise ??= PK ? loadStripe(PK, { locale: "es-419
 export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdate: (t: TrackingView) => void }) {
   const [busy, setBusy] = useState<null | "mp" | "mock">(null);
   const [error, setError] = useState<string | null>(null);
+  const [walletOk, setWalletOk] = useState<boolean | null>(null);
   const { stripe, mercadopago, mock } = order.payments;
-  const nothing = !stripe && !mercadopago && !mock;
+  // Sin ningún método, o sólo Stripe en un teléfono sin Apple Pay / Google Pay
+  // (p. ej. el navegador de Facebook/Instagram): damos salida por WhatsApp.
+  const nothing = (!stripe || walletOk === false) && !mercadopago && !mock;
+  const payBy = order.payBy ? new Date(order.payBy) : null;
 
   const payMp = async () => {
     setBusy("mp");
@@ -58,6 +66,12 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
       <h2 className="mt-2 font-display text-4xl text-ink-900">Paga {formatMXN(order.total)}</h2>
       <p className="mt-1 text-sm text-ink-500">
         Tu pedido entra a cocina en cuanto se confirme el pago.
+        {payBy && (
+          <> Tienes hasta las {payBy.toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit" })} para pagar.</>
+        )}
+      </p>
+      <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+        Al pagar aceptas que no hay cancelaciones ni devoluciones.
       </p>
 
       <div className="mt-6 space-y-3">
@@ -71,7 +85,7 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
               appearance: { theme: "stripe", variables: { colorPrimary: "#f25c00", borderRadius: "16px" } },
             }}
           >
-            <WalletButtons order={order} onUpdate={onUpdate} onError={setError} />
+            <WalletButtons order={order} onUpdate={onUpdate} onError={setError} onAvailable={setWalletOk} />
           </Elements>
         )}
 
@@ -101,7 +115,13 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
 
         {nothing && (
           <p className="rounded-2xl bg-brand-50 p-4 text-sm text-brand-800">
-            El pago en línea todavía no está activo. Escríbenos por WhatsApp para completar tu pedido.
+            {stripe
+              ? "Tu navegador no tiene Apple Pay ni Google Pay. Abre esta página en Safari (iPhone) o Chrome (Android), o "
+              : "El pago en línea todavía no está activo. "}
+            <a href={waHelp(order.code)} target="_blank" rel="noopener" className="font-semibold underline">
+              escríbenos por WhatsApp
+            </a>{" "}
+            para completar tu pedido.
           </p>
         )}
         {error && <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
@@ -114,10 +134,12 @@ function WalletButtons({
   order,
   onUpdate,
   onError,
+  onAvailable,
 }: {
   order: TrackingView;
   onUpdate: (t: TrackingView) => void;
   onError: (m: string | null) => void;
+  onAvailable: (ok: boolean) => void;
 }) {
   const stripe = useStripe();
   const elements = useElements();
@@ -139,31 +161,40 @@ function WalletButtons({
     [],
   );
 
-  const onConfirm = async () => {
-    if (!stripe || !elements) return;
+  // Siempre hay que avisarle a Stripe si falló; si no, la hoja de Apple/Google Pay se queda colgada.
+  const onConfirm = async (event: StripeExpressCheckoutElementConfirmEvent) => {
+    const fail = (m: string) => {
+      event.paymentFailed({ reason: "fail" });
+      onError(m);
+    };
+    if (!stripe || !elements) return fail("El pago no está listo. Intenta de nuevo.");
     onError(null);
-    const { error: submitError } = await elements.submit();
-    if (submitError) return onError(submitError.message ?? "Pago cancelado.");
-    const res = await fetch("/api/payments/stripe/intent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: order.token }),
-    });
-    const d = await res.json();
-    if (!res.ok) return onError(d.error ?? "No se pudo iniciar el pago.");
-    const { error } = await stripe.confirmPayment({
-      elements,
-      clientSecret: d.clientSecret,
-      confirmParams: { return_url: `${window.location.origin}/pedido/${order.token}?pago=stripe` },
-      redirect: "if_required",
-    });
-    if (error) return onError(error.message ?? "El pago no se completó.");
-    const conf = await fetch("/api/payments/confirm", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: order.token, provider: "stripe" }),
-    });
-    if (conf.ok) onUpdate(await conf.json());
+    try {
+      const { error: submitError } = await elements.submit();
+      if (submitError) return fail(submitError.message ?? "Pago cancelado.");
+      const res = await fetch("/api/payments/stripe/intent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: order.token }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) return fail(d.error ?? "No se pudo iniciar el pago.");
+      const { error } = await stripe.confirmPayment({
+        elements,
+        clientSecret: d.clientSecret,
+        confirmParams: { return_url: `${window.location.origin}/pedido/${order.token}?pago=stripe` },
+        redirect: "if_required",
+      });
+      if (error) return onError(error.message ?? "El pago no se completó.");
+      const conf = await fetch("/api/payments/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: order.token, provider: "stripe" }),
+      });
+      if (conf.ok) onUpdate(await conf.json());
+    } catch {
+      fail("Sin conexión. Intenta de nuevo.");
+    }
   };
 
   return (
@@ -171,7 +202,11 @@ function WalletButtons({
       <ExpressCheckoutElement
         options={options}
         onConfirm={onConfirm}
-        onReady={(e) => setAvailable(Boolean(e.availablePaymentMethods))}
+        onReady={(e) => {
+          const ok = Boolean(e.availablePaymentMethods);
+          setAvailable(ok);
+          onAvailable(ok);
+        }}
       />
       {available === false && (
         <p className="text-center text-xs text-ink-400">Apple Pay / Google Pay no están disponibles en este dispositivo.</p>

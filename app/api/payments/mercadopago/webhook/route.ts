@@ -25,7 +25,8 @@ export async function POST(req: NextRequest) {
   if (type !== "payment" || !dataId) return new NextResponse(null, { status: 200 });
 
   if (!verifyMpSignature(req.headers.get("x-signature"), req.headers.get("x-request-id"), dataId)) {
-    await logPaymentEvent(null, "mercadopago", "bad_signature", { dataId });
+    // Sin escribir en la base: cualquiera puede llamar a esta URL.
+    console.warn("MP webhook: firma inválida", dataId);
     return new NextResponse(null, { status: 401 });
   }
 

@@ -81,8 +81,35 @@ export function isSoldOut(row: PosMenuRow, stock: Record<string, number> | null)
   });
 }
 
+/** Falta de insumos para TODO el pedido (suma las cantidades de todas las líneas). */
+export function missingStock(
+  lines: { row: PosMenuRow; qty: number }[],
+  stock: Record<string, number> | null,
+): PosMenuRow | null {
+  if (!stock) return null;
+  const need = new Map<string, number>();
+  for (const { row, qty } of lines) {
+    for (const r of Array.isArray(row.recipe) ? row.recipe : []) {
+      need.set(r.inventoryItemId, (need.get(r.inventoryItemId) ?? 0) + (r.qty || 1) * qty);
+    }
+  }
+  for (const { row } of lines) {
+    for (const r of Array.isArray(row.recipe) ? row.recipe : []) {
+      const v = stock[r.inventoryItemId];
+      if (typeof v === "number" && v < (need.get(r.inventoryItemId) ?? 0)) return row;
+    }
+  }
+  return null;
+}
+
+export async function isDayOpen(): Promise<boolean> {
+  const { rowCount } = await db().query(`select 1 from daily_inventory where end_time is null limit 1`);
+  return (rowCount ?? 0) > 0;
+}
+
 export function storeStatus(dayOpen: boolean): StoreStatus {
-  const override = process.env.ALLOW_ORDERS_WHEN_CLOSED === "true";
+  // Sólo para pruebas locales: en producción nunca se aceptan pedidos con el día cerrado.
+  const override = process.env.NODE_ENV !== "production" && process.env.ALLOW_ORDERS_WHEN_CLOSED === "true";
   return { open: dayOpen, acceptingOrders: dayOpen || override };
 }
 

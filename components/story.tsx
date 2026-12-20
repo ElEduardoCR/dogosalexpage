@@ -8,7 +8,7 @@ const PILLARS = [
   {
     icon: <Clock className="h-5 w-5" />,
     title: "Desde 1990",
-    text: "Más de 35 años deleitando a Chihuahua. La receta no cambia — y la gente lo nota.",
+    text: "Más de 35 años deleitando a Delicias. La receta no cambia — y la gente lo nota.",
   },
   {
     icon: <Flame className="h-5 w-5" />,
@@ -65,7 +65,7 @@ export function Story() {
               <div className="font-script text-2xl leading-none">desde</div>
               <div className="font-display text-6xl leading-none">1990</div>
               <div className="mt-2 text-xs uppercase tracking-widest opacity-80">
-                Chihuahua, Chih.
+                Delicias, Chih.
               </div>
             </motion.div>
             <motion.div

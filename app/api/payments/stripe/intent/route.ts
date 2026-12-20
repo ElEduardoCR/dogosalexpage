@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { getOrderForPayment, setPaymentRef } from "@/lib/server/orders";
+import { assertPayable, getOrderForPayment, setPaymentRef } from "@/lib/server/orders";
 import { getOrCreateIntent, stripeConfigured } from "@/lib/server/payments/stripe";
 import { fail, handleError, ok, readJson } from "@/lib/server/http";
 
@@ -11,9 +11,7 @@ export async function POST(req: NextRequest) {
     const body = await readJson<{ token?: string }>(req);
     const w = await getOrderForPayment(body?.token ?? "");
     if (!w) return fail("Pedido no encontrado.", 404, "NOT_FOUND");
-    if (w.payment_method !== "online" || w.payment_status === "paid" || w.status !== "awaiting_payment") {
-      return fail("Este pedido ya no necesita pago.", 409, "INVALID_STATE");
-    }
+    await assertPayable(w);
     const pi = await getOrCreateIntent({
       webOrderId: w.id,
       code: w.public_code,

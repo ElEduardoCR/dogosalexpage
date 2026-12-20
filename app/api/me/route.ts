@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
 import { getKnownCustomer } from "@/lib/server/otp";
-import { cookieBase, handleError, ok, verifiedPhoneFrom } from "@/lib/server/http";
-import { PHONE_COOKIE } from "@/lib/server/security";
+import { cookieBase, handleError, ok, profileFor, verifiedPhoneFrom } from "@/lib/server/http";
+import { KNOWN_DEVICE_COOKIE, PHONE_COOKIE } from "@/lib/server/security";
+import { verifyMethod } from "@/lib/server/verify-method";
 
 export const runtime = "nodejs";
 
@@ -9,8 +10,9 @@ export const runtime = "nodejs";
 export async function GET(req: NextRequest) {
   try {
     const phone = verifiedPhoneFrom(req);
-    if (!phone) return ok({ phone: null, customer: null });
-    return ok({ phone, customer: await getKnownCustomer(phone) });
+    const method = verifyMethod();
+    if (!phone) return ok({ phone: null, customer: null, verifyMethod: method });
+    return ok({ phone, customer: profileFor(req, phone, await getKnownCustomer(phone)), verifyMethod: method });
   } catch (e) {
     return handleError(e);
   }
@@ -20,5 +22,6 @@ export async function GET(req: NextRequest) {
 export async function DELETE() {
   const res = ok({ ok: true });
   res.cookies.set(PHONE_COOKIE, "", { ...cookieBase, maxAge: 0 });
+  res.cookies.set(KNOWN_DEVICE_COOKIE, "", { ...cookieBase, maxAge: 0 });
   return res;
 }

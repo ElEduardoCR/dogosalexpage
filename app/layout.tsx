@@ -24,7 +24,7 @@ const caveat = Caveat({
 });
 
 export const metadata: Metadata = {
-  title: "Dogos El Alex · Desde 1990 — Dogos y Burgers en Chihuahua",
+  title: "Dogos El Alex · Desde 1990 — Dogos y Burgers en Delicias, Chihuahua",
   description:
     "Salchicha de pavo, tocino gourmet y aderezos desde 1990. Pide en línea para recoger o a domicilio. El sabor que ya es parte de la familia.",
   keywords: [
@@ -38,7 +38,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Dogos El Alex · Desde 1990",
     description:
-      "El sabor que ya es parte de la familia. Dogos y burgers en Chihuahua.",
+      "El sabor que ya es parte de la familia. Dogos y burgers en Cd. Delicias, Chihuahua. Pide para recoger o a domicilio.",
     locale: "es_MX",
     type: "website",
   },
@@ -46,7 +46,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Dogos El Alex · Desde 1990",
     description:
-      "El sabor que ya es parte de la familia. Dogos y burgers en Chihuahua.",
+      "El sabor que ya es parte de la familia. Dogos y burgers en Cd. Delicias, Chihuahua. Pide para recoger o a domicilio.",
   },
 };
 

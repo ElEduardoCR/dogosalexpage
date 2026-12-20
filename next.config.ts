@@ -8,6 +8,21 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "motion"],
   },
+  async headers() {
+    return [
+      {
+        // Google Pay / Apple Pay de Stripe corren en iframes de js.stripe.com:
+        // algunos navegadores (Chrome en Android) piden permiso explícito.
+        source: "/:path*",
+        headers: [
+          {
+            key: "Permissions-Policy",
+            value: 'payment=(self "https://js.stripe.com" "https://checkout.stripe.com"), geolocation=(self)',
+          },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

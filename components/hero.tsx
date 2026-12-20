@@ -47,7 +47,7 @@ export function Hero() {
               className="mb-6 inline-flex items-center gap-2 rounded-full border-2 border-brand-500/30 bg-brand-50/80 px-4 py-1.5 text-sm font-semibold text-brand-700"
             >
               <Star className="h-3.5 w-3.5 fill-brand-500 text-brand-500" />
-              El sabor de Chihuahua desde 1990
+              El sabor de Delicias desde 1990
             </motion.div>
 
             <motion.h1

@@ -60,22 +60,32 @@ export async function verifyOtp(
   code: string,
 ): Promise<{ ok: true; customer: KnownCustomer } | { ok: false; error: string }> {
   const pool = db();
+  // Contamos el intento ANTES de comparar y en una sola operación atómica:
+  // así varias peticiones en paralelo no pueden saltarse el límite de intentos.
   const { rows } = await pool.query(
-    `select id, code_hash, attempts from web_otp_codes
-      where phone = $1 and consumed_at is null and expires_at > now()
-      order by created_at desc limit 1`,
-    [phone],
+    `update web_otp_codes set attempts = attempts + 1
+      where id = (select id from web_otp_codes
+                   where phone = $1 and consumed_at is null and expires_at > now()
+                   order by created_at desc limit 1)
+        and attempts < $2
+      returning id, code_hash`,
+    [phone, MAX_ATTEMPTS],
   );
   const row = rows[0];
-  if (!row) return { ok: false, error: "El código venció. Pide uno nuevo." };
-  if (row.attempts >= MAX_ATTEMPTS) return { ok: false, error: "Demasiados intentos. Pide un código nuevo." };
-
-  if (!safeEqual(row.code_hash, hashOtp(phone, code))) {
-    await pool.query(`update web_otp_codes set attempts = attempts + 1 where id = $1`, [row.id]);
-    return { ok: false, error: "Código incorrecto." };
+  if (!row) {
+    const live = await pool.query(
+      `select 1 from web_otp_codes where phone = $1 and consumed_at is null and expires_at > now() limit 1`,
+      [phone],
+    );
+    return { ok: false, error: live.rowCount ? "Demasiados intentos. Pide un código nuevo." : "El código venció. Pide uno nuevo." };
   }
+  if (!safeEqual(row.code_hash, hashOtp(phone, code))) return { ok: false, error: "Código incorrecto." };
 
-  await pool.query(`update web_otp_codes set consumed_at = now() where id = $1`, [row.id]);
+  const used = await pool.query(
+    `update web_otp_codes set consumed_at = now() where id = $1 and consumed_at is null returning id`,
+    [row.id],
+  );
+  if (!used.rowCount) return { ok: false, error: "El código venció. Pide uno nuevo." };
   const cust = await pool.query(
     `insert into web_customers (phone, phone_verified_at)
      values ($1, now())

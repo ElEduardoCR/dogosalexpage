@@ -18,22 +18,29 @@ Sitio web oficial de **Dogos El Alex** — dogos, burgers y burritos desde 1990,
 ## Pedidos en línea (conectados al sistema Dogos El Alex)
 
 1. Al entrar, el cliente elige **Para recoger** o **A domicilio** y se abre el menú.
-2. El menú (precios, disponibilidad, agotados y si estamos abiertos) se lee **en vivo** de la base del sistema (`menu_items`, `extras`, `daily_inventory`). Fotos/descripciones viven en `lib/menu.ts` (`PRESENTATION`).
-3. Reglas (en `lib/pricing.ts`), sobre el subtotal de productos:
-   - **< $200** → sólo celular + **código por SMS**; paga en efectivo al recoger/recibir. A domicilio se cobra **$35 de envío**.
-   - **≥ $200** → **pago en línea** (Apple Pay / Google Pay vía Stripe, o Mercado Pago). Envío gratis.
-4. Al confirmarse (SMS o pago) el pedido se crea en `orders`/`order_items` con la RPC `create_order` del sistema → aparece solo en cocina y mesero (`external_id = web-<uuid>`, mesero "🌐 Web · Domicilio/Recoger").
-5. El cliente sigue su pedido en `/pedido/<token>`: Recibido → Preparando → Pedido listo → En camino → Entregado.
-6. **Back office del repartidor** en `/repartidor` (contraseña `BACKOFFICE_PASSWORD`): pedidos a domicilio con botón a **Google Maps**, dirección escrita, "Iniciar viaje" (el cliente ve "En camino") y "Entregado" (cierra y cobra el pedido en el sistema). Clientes guardados en `/repartidor/clientes`.
+2. El menú (precios, disponibilidad, agotados y si estamos abiertos) se lee **en vivo** de la base del sistema. Fotos/descripciones/ocultos en `lib/menu.ts` (`PRESENTATION`).
+3. Reglas (`lib/pricing.ts`), sobre el subtotal de **productos** (el envío no cuenta):
+   - **< $200** → confirma su número **por WhatsApp (gratis)**: toca un botón, se abre WhatsApp con un mensaje y código ya escritos, lo envía y queda confirmado. Paga en efectivo. A domicilio: **+$35 de envío**.
+   - **≥ $200** → **pago en línea** (Apple Pay / Google Pay vía Stripe, o Mercado Pago). Envío gratis. **Sin cancelaciones ni devoluciones.**
+4. **Zona de entrega** (`lib/zone.ts`, sin costo de API): se entrega si el punto está a ≤ 5.5 km del local, o a ≤ 10 km y dentro del municipio de Delicias (polígono de OpenStreetMap/INEGI). Así quedan fuera Rosales (8.9 km) y Meoqui (8.7 km). Se valida en la página y otra vez en el servidor.
+5. Al confirmarse, el pedido entra al sistema (`orders`/`order_items`, RPC `create_order`) → aparece solo en cocina y mesero (`🌐 Web · Domicilio/Recoger`). **El envío no entra al sistema ni a caja**: es del repartidor.
+6. Seguimiento del cliente en `/pedido/<token>`: Recibido → Preparando → Pedido listo → En camino → Entregado. Si confirmó por WhatsApp, también le llegan dos avisos ahí (recibido y en camino). Meta regala 1,000 mensajes al mes por número (≈500 pedidos); después cuesta ~$0.16 MXN c/u.
+7. **Back office** `/repartidor` (contraseña `BACKOFFICE_PASSWORD`): Google Maps, dirección escrita, "Iniciar viaje", "Entregado" (cobra en el sistema sólo los productos). Clientes en `/repartidor/clientes`, **estadísticas de envíos** en `/repartidor/estadisticas`.
 
 ### Tablas propias de la página (misma base, prefijo `web_`)
 
-`web_customers` (celulares y nombres), `web_orders`, `web_otp_codes`, `web_payment_events`. Migración: `db/migrations/001_web_orders.sql` (ya aplicada). RLS activado sin políticas: sólo el servidor puede leerlas.
+`web_customers` (celulares y nombres), `web_orders`, `web_otp_codes`, `web_wa_verifications`, `web_payment_events`. Migraciones en `db/migrations/` (ya aplicadas). RLS activado sin políticas: sólo el servidor puede leerlas.
 
 ### Webhooks
 
-- Mercado Pago: `https://TU-DOMINIO/api/payments/mercadopago/webhook` (evento *Pagos*)
-- Stripe: `https://TU-DOMINIO/api/payments/stripe/webhook` (evento `payment_intent.succeeded`) y registrar el dominio para Apple Pay.
+Dominio actual: `https://dogosalexpage.vercel.app`
+
+- WhatsApp (Meta): `https://dogosalexpage.vercel.app/api/whatsapp/webhook` (campo `messages`, token = `WHATSAPP_VERIFY_TOKEN`)
+  - Usa un **número nuevo dedicado** (Meta no permite el mismo número en la app de WhatsApp Business y en la API sin un intermediario).
+  - Con las claves en `.env.local`: `node --env-file=.env.local scripts/whatsapp-setup.mjs --register` registra el número y suscribe el webhook.
+  - Pon la app de Meta en modo **Live** (pide la URL de privacidad: `https://dogosalexpage.vercel.app/privacidad`).
+- Mercado Pago: `https://dogosalexpage.vercel.app/api/payments/mercadopago/webhook` (evento *Pagos*)
+- Stripe: `https://dogosalexpage.vercel.app/api/payments/stripe/webhook` (evento `payment_intent.succeeded`) y registrar `dogosalexpage.vercel.app` en *Payment method domains* (Apple Pay / Google Pay).
 
 ## Comandos
 

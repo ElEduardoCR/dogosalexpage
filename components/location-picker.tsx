@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { APIProvider, Map, useMap, useMapsLibrary } from "@vis.gl/react-google-maps";
+import { APILoadingStatus, APIProvider, Map, useApiLoadingStatus, useMap, useMapsLibrary } from "@vis.gl/react-google-maps";
 import { Crosshair, Loader2, MapPin } from "lucide-react";
+import { RESTAURANT_LOCATION } from "@/lib/zone";
 
 export interface LatLng {
   lat: number;
@@ -10,10 +11,7 @@ export interface LatLng {
 }
 
 const KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-const DEFAULT_CENTER: LatLng = {
-  lat: Number(process.env.NEXT_PUBLIC_RESTAURANT_LAT) || 28.1906,
-  lng: Number(process.env.NEXT_PUBLIC_RESTAURANT_LNG) || -105.4705,
-};
+const DEFAULT_CENTER: LatLng = RESTAURANT_LOCATION;
 
 /**
  * Ubicación de entrega en Google Maps: el cliente mueve el mapa hasta que
@@ -73,6 +71,11 @@ function GooglePicker({
   onChange: (v: LatLng) => void;
   onAddressSuggestion?: (address: string) => void;
 }) {
+  // Si Google Maps no carga (sin red, clave mal configurada), queda el GPS del teléfono
+  const status = useApiLoadingStatus();
+  if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
+    return <FallbackPicker value={value} onChange={onChange} />;
+  }
   return (
     <div>
       <div className="relative mt-1.5 h-56 overflow-hidden rounded-2xl border-2 border-ink-200">
@@ -84,7 +87,7 @@ function GooglePicker({
           clickableIcons={false}
           className="h-full w-full"
         >
-          <CenterTracker onChange={onChange} onAddressSuggestion={onAddressSuggestion} hasValue={Boolean(value)} />
+          <CenterTracker value={value} onChange={onChange} onAddressSuggestion={onAddressSuggestion} />
         </Map>
         {/* Pin fijo al centro */}
         <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-full">
@@ -96,18 +99,29 @@ function GooglePicker({
 }
 
 function CenterTracker({
+  value,
   onChange,
   onAddressSuggestion,
-  hasValue,
 }: {
+  value: LatLng | null;
   onChange: (v: LatLng) => void;
   onAddressSuggestion?: (address: string) => void;
-  hasValue: boolean;
 }) {
   const map = useMap();
   const geocoding = useMapsLibrary("geocoding");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const touched = useRef(hasValue);
+  const touched = useRef(Boolean(value));
+
+  // La ubicación guardada puede llegar después de crear el mapa: centrarlo ahí
+  // para que lo que ve el cliente sea lo que se envía.
+  useEffect(() => {
+    if (!map || !value) return;
+    const c = map.getCenter();
+    if (c && Math.abs(c.lat() - value.lat) < 1e-5 && Math.abs(c.lng() - value.lng) < 1e-5) return;
+    touched.current = true;
+    map.panTo(value);
+    map.setZoom(17);
+  }, [map, value]);
 
   const report = useCallback(
     (c: LatLng) => {

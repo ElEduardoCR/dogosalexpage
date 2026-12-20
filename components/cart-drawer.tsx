@@ -43,6 +43,14 @@ export function CartDrawer() {
     }
   }, [isOpen]);
 
+  // Cerrar con Esc
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, close]);
+
   useEffect(() => {
     document.body.style.overflow = isOpen ? "hidden" : "";
     return () => {
@@ -80,6 +88,9 @@ export function CartDrawer() {
             transition={{ type: "spring", stiffness: 300, damping: 35 }}
             className="fixed right-0 top-0 z-[70] flex h-[100dvh] w-full max-w-md flex-col bg-cream shadow-2xl"
             data-lenis-prevent
+            role="dialog"
+            aria-modal="true"
+            aria-label="Tu pedido"
           >
             <div className="relative flex items-center justify-between border-b border-ink-100 bg-ink-900 px-6 py-5 text-cream">
               <div className="absolute inset-0 grain opacity-30" />
@@ -216,7 +227,7 @@ export function CartDrawer() {
                     ? `Te faltan ${formatMXN(FREE_DELIVERY_THRESHOLD - totals.subtotal)} para envío gratis. `
                     : ""}
                   {totals.subtotal < ONLINE_PAYMENT_THRESHOLD
-                    ? "Confirmas con un código por SMS y pagas en efectivo."
+                    ? "Confirmas tu número (WhatsApp o SMS) y pagas en efectivo."
                     : "Pago en línea: Apple Pay, Google Pay o Mercado Pago."}
                 </p>
                 <motion.button

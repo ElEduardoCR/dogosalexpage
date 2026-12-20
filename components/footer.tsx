@@ -6,7 +6,6 @@ import { RESTAURANT } from "@/lib/whatsapp";
 
 const ITEMS = [
   "Dogo Clásico",
-  "Dogo Especial",
   "Dogotote",
   "Hamburguesa Sencilla",
   "Hamburguesa Tocino",
@@ -15,7 +14,7 @@ const ITEMS = [
   "Hamburguesa Aguacatosa",
   "Hamburguesa Hawaii",
   "La Monster",
-  "Burrito Especial",
+  "Burrito de Bisteek",
   "Bebidas",
 ];
 
@@ -128,7 +127,10 @@ export function Footer() {
       <div className="border-t border-ink-800">
         <div className="container-page flex flex-col items-center justify-between gap-3 py-6 text-xs text-ink-400 sm:flex-row">
           <div>
-            © {new Date().getFullYear()} Dogos El Alex · Hecho con 🧡 en Chihuahua
+            © {new Date().getFullYear()} Dogos El Alex · Hecho con 🧡 en Delicias, Chihuahua ·{" "}
+            <a href="/privacidad" className="underline hover:text-ink-200">
+              Aviso de privacidad
+            </a>
           </div>
           <div>
             Síguenos en redes · <span className="text-brand-400">@dogoselalex</span>

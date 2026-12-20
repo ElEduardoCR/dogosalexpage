@@ -63,6 +63,11 @@ export function publicCode(len = 6): string {
 }
 
 export const PHONE_COOKIE = "dea_phone";
+export const WA_VERIFY_COOKIE = "dea_wav"; // liga la confirmación por WhatsApp a este navegador
 export const ADMIN_COOKIE = "dea_admin";
+// Este navegador ya hizo un pedido con ese número → podemos prellenar su dirección guardada.
+// (Confirmar el número no basta: alguien podría hacer que otra persona le mande su código.)
+export const KNOWN_DEVICE_COOKIE = "dea_known";
+export const KNOWN_DEVICE_TTL = 60 * 60 * 24 * 180; // 6 meses
 export const PHONE_COOKIE_TTL = 60 * 60 * 24 * 30; // 30 días
 export const ADMIN_COOKIE_TTL = 60 * 60 * 14; // un turno largo

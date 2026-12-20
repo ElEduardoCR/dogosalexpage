@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { getOrderForPayment, setPaymentRef } from "@/lib/server/orders";
+import { assertPayable, getOrderForPayment, paymentDeadline, setPaymentRef } from "@/lib/server/orders";
 import { createPreference, mpConfigured } from "@/lib/server/payments/mercadopago";
 import { baseUrl, fail, handleError, ok, readJson } from "@/lib/server/http";
 
@@ -11,9 +11,7 @@ export async function POST(req: NextRequest) {
     const body = await readJson<{ token?: string }>(req);
     const w = await getOrderForPayment(body?.token ?? "");
     if (!w) return fail("Pedido no encontrado.", 404, "NOT_FOUND");
-    if (w.payment_method !== "online" || w.payment_status === "paid" || w.status !== "awaiting_payment") {
-      return fail("Este pedido ya no necesita pago.", 409, "INVALID_STATE");
-    }
+    await assertPayable(w);
     const base = baseUrl(req);
     const pref = await createPreference({
       webOrderId: w.id,
@@ -22,6 +20,7 @@ export async function POST(req: NextRequest) {
       phone: w.customer_phone,
       returnUrl: `${base}/pedido/${w.tracking_token}?pago=mp`,
       notificationUrl: base.startsWith("https://") ? `${base}/api/payments/mercadopago/webhook` : null,
+      expiresAt: paymentDeadline(w.created_at),
     });
     await setPaymentRef(w.id, "mercadopago", pref.id);
     return ok({ url: pref.initPoint });
