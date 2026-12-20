@@ -38,6 +38,8 @@ export async function getOrCreateIntent(opts: {
       currency: "mxn",
       automatic_payment_methods: { enabled: true },
       description: `Pedido Dogos El Alex ${opts.code}`,
+      // La cuenta de Stripe se llama "VOXA": así el estado de cuenta dice "VOXA* DOGOS EL ALEX"
+      statement_descriptor_suffix: "DOGOS EL ALEX",
       metadata: { web_order_id: opts.webOrderId, code: opts.code },
     },
     { idempotencyKey: `web-${opts.webOrderId}-${toCents(opts.total)}` },
