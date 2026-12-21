@@ -21,8 +21,8 @@ export default function PrivacidadPage() {
           <h2>Qué datos usamos</h2>
           <p className="mt-2">
             Nombre, número de celular, dirección y ubicación en el mapa (sólo en pedidos a domicilio), notas del pedido
-            y el detalle de lo que pides. Si confirmas tu número por WhatsApp, también recibimos el nombre de tu perfil
-            de WhatsApp. Los pagos en línea los procesan Mercado Pago o Stripe: nosotros no vemos ni guardamos los datos
+            y el detalle de lo que pides. Al solicitar el SMS registramos tu número, la fecha, la dirección IP y los intentos
+            de verificación. Mercado Pago o Stripe procesan los pagos en línea. No vemos ni guardamos los datos
             de tu tarjeta.
           </p>
         </div>
@@ -30,9 +30,9 @@ export default function PrivacidadPage() {
         <div>
           <h2>Para qué los usamos</h2>
           <ul className="mt-2 list-disc space-y-1 pl-5">
-            <li>Confirmar tu número y evitar pedidos falsos.</li>
+            <li>Confirmar tu celular por SMS y evitar pedidos falsos. Recordamos la verificación en este navegador durante 30 días.</li>
             <li>Preparar, entregar y cobrar tu pedido.</li>
-            <li>Avisarte por WhatsApp o en esta página cómo va tu pedido.</li>
+            <li>Mostrarte en esta página cómo va tu pedido.</li>
             <li>Contestar los mensajes que nos mandas por WhatsApp (los atiende nuestro personal).</li>
             <li>Recordar tus datos para que tu siguiente pedido sea más rápido.</li>
           </ul>
@@ -42,9 +42,10 @@ export default function PrivacidadPage() {
         <div>
           <h2>Con quién se comparten</h2>
           <p className="mt-2">
-            Sólo con los servicios necesarios para operar: WhatsApp (Meta) para confirmar tu número y mandarte avisos,
-            Mercado Pago y Stripe para pagos, Google Maps para la ubicación, y nuestros proveedores de hospedaje y base
-            de datos (Vercel y Supabase).
+            Al pedir el código compartimos tu número con Descope para enviar el SMS y registrar la verificación.
+            En pruebas con Textbelt, ese proveedor recibe el número y el mensaje. Usamos WhatsApp (Meta) si nos
+            escribes por ese medio, Mercado Pago y Stripe para pagos, Google Maps para la ubicación, y Vercel y
+            Supabase para alojar la página y sus datos.
           </p>
         </div>
 

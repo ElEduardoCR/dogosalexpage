@@ -6,10 +6,6 @@ import { Elements, ExpressCheckoutElement, useElements, useStripe } from "@strip
 import { Loader2, Lock, Wallet } from "lucide-react";
 import { formatMXN } from "@/lib/menu";
 import type { TrackingView } from "@/lib/types";
-import { RESTAURANT } from "@/lib/whatsapp";
-
-const waHelp = (code: string) =>
-  `https://wa.me/${RESTAURANT.whatsappE164}?text=${encodeURIComponent(`Hola, quiero pagar mi pedido ${code}`)}`;
 
 const PK = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 let stripePromise: ReturnType<typeof loadStripe> | null = null;
@@ -23,8 +19,8 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
   const [paid, setPaid] = useState(false);
   const { stripe, mercadopago, mock } = order.payments;
   // Sin ningún método, o sólo Stripe en un teléfono sin Apple Pay / Google Pay
-  // (p. ej. el navegador de Facebook/Instagram): damos salida por WhatsApp.
-  const nothing = (!stripe || walletOk === false) && !mercadopago && !mock;
+  // (p. ej. el navegador integrado de una red social).
+  const nothing = (!stripe || !PK || walletOk === false) && !mercadopago && !mock;
   const payBy = order.payBy ? new Date(order.payBy) : null;
 
   const payMp = async () => {
@@ -131,13 +127,9 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
 
         {nothing && (
           <p className="rounded-2xl bg-brand-50 p-4 text-sm text-brand-800">
-            {stripe
-              ? "Tu navegador no tiene Apple Pay ni Google Pay. Abre esta página en Safari (iPhone) o Chrome (Android), o "
-              : "El pago en línea todavía no está activo. "}
-            <a href={waHelp(order.code)} target="_blank" rel="noopener" className="font-semibold underline">
-              escríbenos por WhatsApp
-            </a>{" "}
-            para completar tu pedido.
+            {stripe && PK
+              ? "Aquí no hay una cartera compatible. Abre esta página en Safari para iPhone o en Chrome para Android y vuelve a intentar."
+              : "El pago en línea no está disponible por el momento. Vuelve a cargar esta página para intentarlo de nuevo."}
           </p>
         )}
         {error && <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}

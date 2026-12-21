@@ -1,6 +1,5 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
-import { handleInboundMessage } from "@/lib/server/wa-verify";
 import { recordInbound, recordStatus, type RawWaMessage } from "@/lib/server/inbox";
 import { verifyWaSignature } from "@/lib/server/whatsapp";
 import { safeEqual } from "@/lib/server/security";
@@ -61,20 +60,12 @@ export async function POST(req: NextRequest) {
         const contact = matched ?? (v.contacts?.length === 1 ? v.contacts[0] : undefined);
         const profileName = contact?.profile?.name ?? null;
         const msg = { ...m, from_user_id: userId ?? matched?.user_id };
-        // 1) Bandeja del back office (todo lo que escriben los clientes)
+        // Bandeja del back office (todo lo que escriben los clientes)
         try {
           await recordInbound(msg, profileName);
         } catch (e) {
           failed = true;
           console.error("WhatsApp inbox error", e);
-        }
-        // 2) Confirmación de celular para pedidos
-        const text = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? "";
-        try {
-          await handleInboundMessage({ messageId: m.id ?? null, waId, userId: msg.from_user_id ?? null, profileName, text });
-        } catch (e) {
-          failed = true;
-          console.error("WhatsApp inbound error", e);
         }
       }
       for (const st of v.statuses ?? []) {

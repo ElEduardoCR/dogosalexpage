@@ -19,17 +19,25 @@ Sitio web oficial de **Dogos El Alex** — dogos, burgers y burritos desde 1990,
 
 1. Al entrar, el cliente elige **Para recoger** o **A domicilio** y se abre el menú.
 2. El menú (precios, disponibilidad, agotados y si estamos abiertos) se lee **en vivo** de la base del sistema. Fotos/descripciones/ocultos en `lib/menu.ts` (`PRESENTATION`).
-3. Reglas (`lib/pricing.ts`), sobre el subtotal de **productos** (el envío no cuenta):
-   - **< $200** → confirma su número **por WhatsApp (gratis)**: toca un botón, se abre WhatsApp con un mensaje y código ya escritos, lo envía y queda confirmado. Paga en efectivo. A domicilio: **+$35 de envío**.
-   - **≥ $200** → **pago en línea** (Apple Pay / Google Pay vía Stripe, o Mercado Pago). Envío gratis. **Sin cancelaciones ni devoluciones.**
+3. Antes de ordenar, el cliente solicita un SMS y valida el código de seis dígitos. El servidor vincula la sesión al teléfono durante 30 días en ese navegador. Cambiar de número requiere verificar el nuevo. El cliente revisa los datos y confirma el pedido desde la página.
+   - Menos de $200 en productos se paga en efectivo al recibir o recoger. El servicio a domicilio cuesta $35.
+   - Desde $200 en productos se requiere además la confirmación de Stripe o Mercado Pago. El envío es gratis.
 4. **Zona de entrega** (`lib/zone.ts`, sin costo de API): se entrega si el punto está a ≤ 5.5 km del local, o a ≤ 10 km y dentro del municipio de Delicias (polígono de OpenStreetMap/INEGI). Así quedan fuera Rosales (8.9 km) y Meoqui (8.7 km). Se valida en la página y otra vez en el servidor.
 5. Al confirmarse, el pedido entra al sistema (`orders`/`order_items`, RPC `create_order`) → aparece solo en cocina y mesero (`🌐 Web · Domicilio/Recoger`). **El envío no entra al sistema ni a caja**: es del repartidor.
-6. Seguimiento del cliente en `/pedido/<token>`: Recibido → Preparando → Pedido listo → En camino → Entregado. Si confirmó por WhatsApp, también le llegan dos avisos ahí (recibido y en camino). Meta regala 1,000 mensajes al mes por número (≈500 pedidos); después cuesta ~$0.16 MXN c/u.
+6. El cliente sigue la preparación en `/pedido/<token>`. La web no necesita mensajes de WhatsApp para crear ni seguir el pedido.
 7. **Back office** `/repartidor` (contraseña `BACKOFFICE_PASSWORD`): Google Maps, dirección escrita, "Iniciar viaje", "Entregado" (cobra en el sistema sólo los productos). Clientes en `/repartidor/clientes`, **estadísticas de envíos** en `/repartidor/estadisticas`.
 
-### Tablas propias de la página (misma base, prefijo `web_`)
+### Verificación por SMS
 
-`web_customers` (celulares y nombres), `web_orders`, `web_otp_codes`, `web_wa_verifications`, `web_payment_events`. Migraciones en `db/migrations/` (ya aplicadas). RLS activado sin políticas: sólo el servidor puede leerlas.
+- Configura `DESCOPE_PROJECT_ID` en el servidor y el conector de SMS de Descope con vencimiento de tres minutos en Authentication Methods → One-time Password. El proyecto debe ser exclusivo para la página. No uses usuarios de prueba para autorizar ventas.
+- Abre `/verificar` para comprobar un teléfono incluso con caja cerrada. Esto no cobra ni genera una orden. El mismo navegador conservará la verificación para el siguiente pedido.
+- Los envíos se reservan en PostgreSQL antes de llamar al proveedor. Se permite uno por minuto por teléfono, cuatro por hora por teléfono, doce por hora por IP y hasta 100 al mes UTC. El [cupo de Descope](https://www.descope.com/pricing) también cuenta las llamadas y los SMS iniciados fuera de esta web. No hay cambio automático a un proveedor de pago. Si falla el SMS, la página conserva el carrito.
+- Para una prueba independiente con la clave pública de Textbelt, se puede seleccionar explícitamente `SMS_PROVIDER=textbelt-free`. Se limita a un mensaje cada 24 horas para todo el sitio. El modo habitual es `descope`.
+- En Supabase se reutilizan `web_otp_codes`, `web_customers`, `web_orders` y `web_payment_events`, protegidas por RLS. El servidor guarda el estado del envío y verifica el número devuelto por el proveedor. Los JWT de Descope no se guardan ni se devuelven al navegador. La tabla histórica `web_wa_verifications` ya no interviene.
+
+### Pruebas locales
+
+Ejecuta `npm run test:sms` con los repositorios de la página y `dogos_el_alex` en la misma carpeta, o indica la ruta de las migraciones del sistema en `POS_MIGRATIONS`. Las pruebas usan PostgreSQL en memoria, menú ficticio y respuestas de SMS y pagos simuladas. No requieren credenciales.
 
 ### Webhooks
 
@@ -41,7 +49,7 @@ Dominio actual: `https://dogosalexpage.vercel.app`
   - Pon la app de Meta en modo **Live** (pide la URL de privacidad: `https://dogosalexpage.vercel.app/privacidad`).
 
 ### Bandeja de WhatsApp (`/repartidor/mensajes`)
-El número del negocio vive en la API de Meta (ya no en la app), así que los chats se atienden desde el back office:
+Si se activa la API de Meta para atención al cliente, los chats se atienden desde el back office:
 textos, fotos, audios, documentos y ubicaciones; se contesta dentro de las 24 h desde el último mensaje del cliente
 (regla de WhatsApp, gratis). Los avisos de pedido nuevo y mensaje nuevo suenan en cualquier pantalla del back office.
 - Mercado Pago: `https://dogosalexpage.vercel.app/api/payments/mercadopago/webhook` (evento *Pagos*)
@@ -62,7 +70,7 @@ npm run typecheck
 
 Vercel-ready. Solo conectar el repo `ElEduardoCR/dogosalexpage` desde el dashboard de Vercel — detecta Next.js automáticamente.
 
-Variables de entorno: ver `.env.example` (base de datos, `APP_SECRET`, `BACKOFFICE_PASSWORD`, Twilio, Mercado Pago, Stripe, Google Maps).
+Variables de entorno: ver `.env.example` (base de datos, `APP_SECRET`, `BACKOFFICE_PASSWORD`, Descope, Mercado Pago, Stripe, Google Maps).
 
 ## Estructura
 

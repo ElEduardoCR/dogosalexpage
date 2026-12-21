@@ -1,50 +1,90 @@
 import "server-only";
-import { db } from "./db";
-import { hashOtp, randomOtp, safeEqual } from "./security";
-import { sendSms, smsConfigured } from "./sms";
+import { db, withTx } from "./db";
+import { OTP_TTL_SECONDS, sendSms, smsProvider, verifySms, type Provider } from "./sms";
 
-const CODE_TTL_MIN = 10;
-const RESEND_SECONDS = 45;
-const MAX_PER_HOUR_PHONE = 5;
-const MAX_PER_HOUR_IP = 15;
+const RESEND_SECONDS = 60;
+const MAX_PER_HOUR_PHONE = 4;
+const MAX_PER_HOUR_IP = 12;
 const MAX_ATTEMPTS = 5;
 
-export type OtpSendResult =
-  | { ok: true; devCode?: string }
-  | { ok: false; error: string; retryIn?: number };
+type Denied = { ok: false; error: string; status: 400 | 429 | 503; retryIn?: number };
+const unavailable: Denied = { ok: false, status: 503, error: "No pudimos enviar el SMS. Intenta más tarde." };
+const expired: Denied = { ok: false, status: 400, error: "El código venció o ya se usó. Solicita otro." };
 
-export async function sendOtp(phone: string, ip: string | null): Promise<OtpSendResult> {
-  const pool = db();
-  const { rows } = await pool.query(
-    `select
-        (select extract(epoch from (now() - max(created_at)))::int from web_otp_codes where phone = $1) as since_last,
-        (select count(*)::int from web_otp_codes where phone = $1 and created_at > now() - interval '1 hour') as phone_hour,
-        (select count(*)::int from web_otp_codes where ip = $2 and created_at > now() - interval '1 hour') as ip_hour`,
-    [phone, ip],
-  );
-  const { since_last, phone_hour, ip_hour } = rows[0];
-  if (since_last !== null && since_last < RESEND_SECONDS) {
-    return { ok: false, error: "Espera unos segundos para pedir otro código.", retryIn: RESEND_SECONDS - since_last };
+// Reservar antes de llamar a la red. El bloqueo dura sólo lo que duran las consultas.
+// El registro documenta la solicitud explícita de un SMS y limita también los reintentos fallidos.
+async function reserve(provider: Provider, phone: string, ip: string | null) {
+  return withTx<{ ok: true; id: string } | Denied>(async (c) => {
+    await c.query("select pg_advisory_xact_lock(719203, 1)");
+    const {
+      rows: [limits],
+    } = await c.query(
+      `select
+        floor(extract(epoch from (now() - max(created_at) filter (where phone = $1))))::int as elapsed,
+        count(*) filter (where phone = $1 and created_at > now() - interval '1 hour')::int as by_phone,
+        count(*) filter (where ip = $2 and created_at > now() - interval '1 hour')::int as by_ip,
+        count(*) filter (where code_hash like $3 and code_hash not like '%:failed'
+          and created_at >= case when $4::boolean then now() - interval '24 hours'
+                             else date_trunc('month', now() at time zone 'UTC') at time zone 'UTC' end)::int as used
+       from web_otp_codes where created_at > now() - interval '32 days'`,
+      [phone, ip, provider + ":%", provider === "textbelt-free"],
+    );
+    if (limits.elapsed !== null && limits.elapsed < RESEND_SECONDS) {
+      return {
+        ok: false,
+        status: 429,
+        error: "Espera antes de solicitar otro SMS.",
+        retryIn: RESEND_SECONDS - limits.elapsed,
+      };
+    }
+    if (limits.by_phone >= MAX_PER_HOUR_PHONE || (ip && limits.by_ip >= MAX_PER_HOUR_IP)) {
+      return { ok: false, status: 429, error: "Demasiados intentos. Intenta más tarde." };
+    }
+    if (limits.used >= (provider === "textbelt-free" ? 1 : 100)) {
+      return { ok: false, status: 429, error: "Se agotaron los SMS disponibles. Intenta más tarde." };
+    }
+    const { rows } = await c.query(
+      `insert into web_otp_codes (phone, code_hash, expires_at, ip)
+       values ($1, $2, now() + make_interval(secs => $3), $4) returning id`,
+      [phone, provider + ":pending", OTP_TTL_SECONDS, ip],
+    );
+    return { ok: true, id: rows[0].id as string };
+  });
+}
+
+export async function sendOtp(
+  phone: string,
+  ip: string | null,
+): Promise<{ ok: true; id: string; retryIn: number } | Denied> {
+  const provider = smsProvider();
+  if (!provider) return unavailable;
+  const result = await reserve(provider, phone, ip);
+  if (!result.ok) return result;
+  const { id } = result;
+  let marker: string;
+  try {
+    marker = await sendSms(provider, phone, id);
+  } catch {
+    await db().query("update web_otp_codes set consumed_at=now(), code_hash=$2 where id=$1", [
+      id,
+      provider + ":failed",
+    ]);
+    return { ...unavailable, retryIn: RESEND_SECONDS };
   }
-  if (phone_hour >= MAX_PER_HOUR_PHONE || (ip && ip_hour >= MAX_PER_HOUR_IP)) {
-    return { ok: false, error: "Demasiados intentos. Intenta más tarde." };
-  }
-
-  const code = randomOtp();
-  await pool.query(
-    `insert into web_otp_codes (phone, code_hash, expires_at, ip)
-     values ($1, $2, now() + make_interval(mins => $3), $4)`,
-    [phone, hashOtp(phone, code), CODE_TTL_MIN, ip],
-  );
-
-  const sent = await sendSms(
-    phone,
-    `Dogos El Alex: tu código para confirmar tu pedido es ${code}. Vence en ${CODE_TTL_MIN} min.`,
-  );
-  if (!sent.ok) return { ok: false, error: sent.error ?? "No se pudo enviar el SMS." };
-
-  const exposeDev = process.env.NODE_ENV !== "production" && !smsConfigured();
-  return exposeDev ? { ok: true, devCode: code } : { ok: true };
+  // Un envío fallido no sustituye el código anterior. Un envío exitoso lo invalida.
+  const active = await withTx(async (c) => {
+    const sent = await c.query(
+      "update web_otp_codes set code_hash=$2 where id=$1 and consumed_at is null and expires_at>now() returning created_at",
+      [id, marker],
+    );
+    if (!sent.rowCount) return false;
+    await c.query(
+      "update web_otp_codes set consumed_at=now() where phone=$1 and id<>$2 and consumed_at is null and created_at <= (select created_at from web_otp_codes where id=$2)",
+      [phone, id],
+    );
+    return true;
+  });
+  return active ? { ok: true, id, retryIn: RESEND_SECONDS } : expired;
 }
 
 export interface KnownCustomer {
@@ -58,52 +98,55 @@ export interface KnownCustomer {
 export async function verifyOtp(
   phone: string,
   code: string,
-): Promise<{ ok: true; customer: KnownCustomer } | { ok: false; error: string }> {
-  const pool = db();
-  // Contamos el intento ANTES de comparar y en una sola operación atómica:
-  // así varias peticiones en paralelo no pueden saltarse el límite de intentos.
-  const { rows } = await pool.query(
+  challenge: string,
+): Promise<{ ok: true; customer: KnownCustomer } | Denied> {
+  const provider = smsProvider();
+  if (!provider) return unavailable;
+  const {
+    rows: [row],
+  } = await db().query(
     `update web_otp_codes set attempts = attempts + 1
-      where id = (select id from web_otp_codes
-                   where phone = $1 and consumed_at is null and expires_at > now()
-                   order by created_at desc limit 1)
-        and attempts < $2
-      returning id, code_hash`,
-    [phone, MAX_ATTEMPTS],
+      where id=$1 and phone=$2 and consumed_at is null and expires_at>now() and attempts<$3
+      returning code_hash, attempts`,
+    [challenge, phone, MAX_ATTEMPTS],
   );
-  const row = rows[0];
-  if (!row) {
-    const live = await pool.query(
-      `select 1 from web_otp_codes where phone = $1 and consumed_at is null and expires_at > now() limit 1`,
+  if (!row) return expired;
+  let valid: boolean;
+  try {
+    valid = await verifySms(provider, phone, code, challenge, row.code_hash);
+  } catch {
+    return { ok: false, status: 503, error: "No pudimos comprobar tu código. Intenta de nuevo." };
+  }
+  if (!valid) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        row.attempts >= MAX_ATTEMPTS
+          ? "Demasiados intentos. Solicita otro código."
+          : "Código incorrecto o vencido.",
+    };
+  }
+
+  // Una sola solicitud gana aun si llegan dos confirmaciones simultáneas.
+  return withTx(async (c) => {
+    const used = await c.query(
+      `update web_otp_codes set consumed_at=now()
+       where id=$1 and phone=$2 and consumed_at is null and expires_at>now() returning id`,
+      [challenge, phone],
+    );
+    if (!used.rowCount) return expired;
+    const {
+      rows: [customer],
+    } = await c.query(
+      `insert into web_customers (phone, phone_verified_at) values ($1, now())
+       on conflict (phone) do update set phone_verified_at=now(), updated_at=now()
+       returning name, last_address as "lastAddress", last_address_refs as "lastAddressRefs",
+                 last_lat as "lastLat", last_lng as "lastLng"`,
       [phone],
     );
-    return { ok: false, error: live.rowCount ? "Demasiados intentos. Pide un código nuevo." : "El código venció. Pide uno nuevo." };
-  }
-  if (!safeEqual(row.code_hash, hashOtp(phone, code))) return { ok: false, error: "Código incorrecto." };
-
-  const used = await pool.query(
-    `update web_otp_codes set consumed_at = now() where id = $1 and consumed_at is null returning id`,
-    [row.id],
-  );
-  if (!used.rowCount) return { ok: false, error: "El código venció. Pide uno nuevo." };
-  const cust = await pool.query(
-    `insert into web_customers (phone, phone_verified_at)
-     values ($1, now())
-     on conflict (phone) do update set phone_verified_at = now(), updated_at = now()
-     returning name, last_address, last_address_refs, last_lat, last_lng`,
-    [phone],
-  );
-  const c = cust.rows[0];
-  return {
-    ok: true,
-    customer: {
-      name: c.name,
-      lastAddress: c.last_address,
-      lastAddressRefs: c.last_address_refs,
-      lastLat: c.last_lat,
-      lastLng: c.last_lng,
-    },
-  };
+    return { ok: true as const, customer };
+  });
 }
 
 export async function getKnownCustomer(phone: string): Promise<KnownCustomer | null> {

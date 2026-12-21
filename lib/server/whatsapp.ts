@@ -4,8 +4,7 @@ import { safeEqual } from "./security";
 
 /**
  * WhatsApp Business Platform (Cloud API de Meta).
- * Lo usamos GRATIS: el cliente nos escribe primero (manda su código) y
- * contestamos con texto libre dentro de la ventana de 24 h.
+ * La bandeja de atención funciona independientemente del checkout por SMS.
  *   WHATSAPP_TOKEN            token permanente (usuario del sistema)
  *   WHATSAPP_PHONE_NUMBER_ID  id del número (no es el número)
  *   WHATSAPP_APP_SECRET       secreto de la app (firma del webhook)
@@ -33,10 +32,6 @@ function dryRun(): boolean {
 
 export function businessNumber(): string {
   return (process.env.WHATSAPP_BUSINESS_NUMBER ?? "").replace(/\D/g, "");
-}
-
-export function waLink(text: string): string {
-  return `https://wa.me/${businessNumber()}?text=${encodeURIComponent(text)}`;
 }
 
 /** Firma X-Hub-Signature-256 = "sha256=" + HMAC-SHA256(app secret, cuerpo crudo). */

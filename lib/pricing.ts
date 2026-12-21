@@ -15,7 +15,7 @@ export function deliveryFeeFor(subtotal: number, mode: Fulfillment): number {
   return subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_FEE;
 }
 
-/** true → pago en línea obligatorio; false → sólo confirmar celular con SMS. */
+/** Todos confirman el celular. A partir del umbral se pide además el pago en línea. */
 export function requiresOnlinePayment(subtotal: number): boolean {
   return subtotal >= ONLINE_PAYMENT_THRESHOLD;
 }
@@ -31,10 +31,11 @@ export function computeTotals(subtotal: number, mode: Fulfillment) {
 }
 
 export function normalizePhone(input: string): string | null {
-  let d = (input || "").replace(/\D/g, "");
+  if (typeof input !== "string" || !/^[+0-9()\s-]{10,24}$/.test(input)) return null;
+  let d = input.replace(/\D/g, "");
   if (d.length === 12 && d.startsWith("52")) d = d.slice(2);
   if (d.length === 13 && d.startsWith("521")) d = d.slice(3);
-  return /^[0-9]{10}$/.test(d) ? d : null;
+  return /^[2-9][0-9]{9}$/.test(d) ? d : null;
 }
 
 export function formatPhone(p: string): string {

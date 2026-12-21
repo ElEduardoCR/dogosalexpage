@@ -62,18 +62,22 @@ export async function createWebOrder(
   /** Huella de la dirección que este pedido guardó como "última dirección" del cliente. */
   savedAddress?: string;
 }> {
+  const phone = normalizePhone(input.phone);
+  if (!phone) throw new OrderError("Escribe un celular válido de 10 dígitos.");
+  if (!verifiedPhone || verifiedPhone !== phone) {
+    throw new OrderError("Confirma tu celular por SMS para hacer el pedido.", "PHONE_NOT_VERIFIED", 401);
+  }
+
   // Reintento del mismo envío (se cayó la conexión): regresamos el pedido ya creado
   const requestId = typeof input.requestId === "string" && UUID_RE.test(input.requestId) ? input.requestId : null;
   if (requestId) {
-    const prev = await findByRequestId(requestId);
+    const prev = await findByRequestId(requestId, phone);
     if (prev) return prev;
   }
 
   const mode = input.mode === "delivery" ? "delivery" : input.mode === "pickup" ? "pickup" : null;
   if (!mode) throw new OrderError("Elige si es para recoger o a domicilio.");
 
-  const phone = normalizePhone(input.phone);
-  if (!phone) throw new OrderError("Escribe un celular válido de 10 dígitos.");
   const name = clean(input.name, 60);
   if (name.length < 2) throw new OrderError("Escribe tu nombre.");
 
@@ -131,12 +135,6 @@ export async function createWebOrder(
 
   const totals = computeTotals(subtotal, mode);
 
-  // Pedidos sin pago en línea → el celular debe estar confirmado (WhatsApp o SMS)
-  const verified = verifiedPhone === phone;
-  if (!totals.online && !verified) {
-    throw new OrderError("Confirma tu celular para hacer tu pedido.", "PHONE_NOT_VERIFIED", 401);
-  }
-
   let address: string | null = null;
   let addressRefs: string | null = null;
   let lat: number | null = null;
@@ -162,22 +160,19 @@ export async function createWebOrder(
 
   try {
     return await withTx(async (c) => {
-    // Sólo quien confirmó el número puede cambiar los datos guardados de ese número
-    // (un pedido en línea sin confirmar no debe sobrescribir el perfil de otra persona).
     const cust = await c.query(
       `insert into web_customers (phone, name, last_address, last_address_refs, last_lat, last_lng)
        values ($1, $2, $3, $4, $5, $6)
        on conflict (phone) do update set
-         name = case when $7 then excluded.name else coalesce(web_customers.name, excluded.name) end,
-         last_address = case when $7 then coalesce(excluded.last_address, web_customers.last_address)
-                             else web_customers.last_address end,
-         last_address_refs = case when $7 and excluded.last_address is not null then excluded.last_address_refs
+         name = excluded.name,
+         last_address = coalesce(excluded.last_address, web_customers.last_address),
+         last_address_refs = case when excluded.last_address is not null then excluded.last_address_refs
                                   else web_customers.last_address_refs end,
-         last_lat = case when $7 then coalesce(excluded.last_lat, web_customers.last_lat) else web_customers.last_lat end,
-         last_lng = case when $7 then coalesce(excluded.last_lng, web_customers.last_lng) else web_customers.last_lng end,
+         last_lat = coalesce(excluded.last_lat, web_customers.last_lat),
+         last_lng = coalesce(excluded.last_lng, web_customers.last_lng),
          updated_at = now()
        returning id`,
-      [phone, name, address, addressRefs, lat, lng, verified],
+      [phone, name, address, addressRefs, lat, lng],
     );
 
     const ins = await c.query(
@@ -188,7 +183,7 @@ export async function createWebOrder(
        values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,'pending',$13,$14,$15,$16,$17,$18,$19)
        returning id`,
       [
-        code, token, cust.rows[0].id, name, phone, verified,
+        code, token, cust.rows[0].id, name, phone, true,
         mode, JSON.stringify(lines), totals.subtotal, totals.deliveryFee, totals.total,
         totals.online ? "online" : "cash",
         address, addressRefs, lat, lng, notes,
@@ -205,23 +200,25 @@ export async function createWebOrder(
       code,
       requiresPayment: totals.online,
       id: ins.rows[0].id as string,
-      savedAddress: verified && address ? addressFingerprint(address, addressRefs) : undefined,
+      savedAddress: address ? addressFingerprint(address, addressRefs) : undefined,
     };
     });
   } catch (e) {
     // Dos envíos simultáneos del mismo pedido: el segundo regresa el primero
     if (requestId && (e as { code?: string }).code === "23505") {
-      const prev = await findByRequestId(requestId);
+      const prev = await findByRequestId(requestId, phone);
       if (prev) return prev;
+      throw new OrderError("No se pudo guardar el pedido. Intenta de nuevo.", "ORDER_CONFLICT", 409);
     }
     throw e;
   }
 }
 
-async function findByRequestId(requestId: string) {
+async function findByRequestId(requestId: string, phone: string) {
   const { rows } = await db().query(
-    `select id, tracking_token, public_code, payment_method from web_orders where client_request_id = $1`,
-    [requestId],
+    `select id, tracking_token, public_code, payment_method from web_orders
+     where client_request_id = $1 and customer_phone = $2 and phone_verified`,
+    [requestId, phone],
   );
   const w = rows[0];
   if (!w) return null;

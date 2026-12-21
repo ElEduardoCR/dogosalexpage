@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "motion/react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2, ShoppingBag, X, ArrowRight, Bike, Store } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
@@ -33,6 +33,16 @@ export function CartDrawer() {
   const { status } = useMenu();
 
   const [step, setStep] = useState<"cart" | "checkout">("cart");
+  const [submitting, setSubmitting] = useState(false);
+  // Conserva el identificador al salir y volver al mismo carrito tras un error de red.
+  const requestId = useRef<string | null>(null);
+  const scrollArea = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    requestId.current = null;
+  }, [lines, mode]);
+  useEffect(() => {
+    if (scrollArea.current) scrollArea.current.scrollTop = 0;
+  }, [step]);
   const effectiveMode: Fulfillment = mode ?? "pickup";
   const totals = computeTotals(subtotal, effectiveMode);
 
@@ -45,11 +55,11 @@ export function CartDrawer() {
 
   // Cerrar con Esc
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || submitting) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, close]);
+  }, [isOpen, close, submitting]);
 
   useEffect(() => {
     document.body.style.overflow = isOpen ? "hidden" : "";
@@ -78,7 +88,7 @@ export function CartDrawer() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.3 }}
-            onClick={close}
+            onClick={submitting ? undefined : close}
             className="fixed inset-0 z-[60] bg-ink-900/60 backdrop-blur-sm"
           />
           <motion.aside
@@ -110,14 +120,15 @@ export function CartDrawer() {
               <button
                 type="button"
                 onClick={close}
-                className="relative rounded-full p-2 transition-colors hover:bg-ink-700"
+                disabled={submitting}
+                className="relative rounded-full p-3 disabled:opacity-40 transition-colors hover:bg-ink-700"
                 aria-label="Cerrar"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto">
+            <div ref={scrollArea} className="flex-1 overflow-y-auto overscroll-contain">
               <AnimatePresence mode="wait">
                 {step === "cart" ? (
                   <motion.div key="cart" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="px-6 py-6">
@@ -198,7 +209,12 @@ export function CartDrawer() {
                     transition={{ duration: 0.3 }}
                     className="px-6 py-6"
                   >
-                    <CheckoutForm onBack={() => setStep("cart")} onPlaced={onPlaced} />
+                    <CheckoutForm
+                      onBack={() => setStep("cart")}
+                      onPlaced={onPlaced}
+                      onSubmitting={setSubmitting}
+                      requestId={requestId}
+                    />
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -227,8 +243,8 @@ export function CartDrawer() {
                     ? `Te faltan ${formatMXN(FREE_DELIVERY_THRESHOLD - totals.subtotal)} para envío gratis. `
                     : ""}
                   {totals.subtotal < ONLINE_PAYMENT_THRESHOLD
-                    ? "Confirmas tu número (WhatsApp o SMS) y pagas en efectivo."
-                    : "Pago en línea: Apple Pay, Google Pay o Mercado Pago."}
+                    ? "Confirmas tu celular por SMS y pagas en efectivo."
+                    : "Confirmas tu celular por SMS y pagas en línea antes de que preparemos tu pedido."}
                 </p>
                 <motion.button
                   type="button"

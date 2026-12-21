@@ -6,7 +6,6 @@ import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { ShoppingBag, Menu as MenuIcon, X } from "lucide-react";
 import { useCart } from "@/lib/store";
-import { RESTAURANT } from "@/lib/whatsapp";
 import { cn } from "@/lib/utils";
 import { LastOrderLink } from "./last-order";
 
@@ -111,7 +110,8 @@ export function Nav() {
               type="button"
               onClick={() => setMobileOpen(!mobileOpen)}
               className="flex h-11 w-11 items-center justify-center rounded-full bg-ink-900 text-cream md:hidden"
-              aria-label="Menú"
+              aria-label={mobileOpen ? "Cerrar menú" : "Abrir menú"}
+              aria-expanded={mobileOpen}
             >
               {mobileOpen ? <X className="h-5 w-5" /> : <MenuIcon className="h-5 w-5" />}
             </button>
@@ -143,12 +143,12 @@ export function Nav() {
                 </motion.a>
               ))}
               <a
-                href={`https://wa.me/${RESTAURANT.whatsappE164}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-wa mt-3 w-full"
+                href={prefix + "#menu"}
+                onClick={() => setMobileOpen(false)}
+                className="btn-primary mt-3 w-full"
               >
-                Pedir por WhatsApp
+                <ShoppingBag aria-hidden className="h-4 w-4" />
+                Hacer pedido
               </a>
             </nav>
           </motion.div>

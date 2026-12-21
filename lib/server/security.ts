@@ -29,7 +29,7 @@ export function safeEqual(a: string, b: string): boolean {
  * La firma incluye el PROPÓSITO del token: una cookie de un tipo (p. ej. "celular
  * confirmado") no se puede copiar y usar como otra ("este navegador ya pidió").
  */
-export type TokenPurpose = "phone" | "known" | "wav" | "admin";
+export type TokenPurpose = "sms-phone" | "known" | "sms-challenge" | "admin";
 
 export function signToken(purpose: TokenPurpose, payload: Record<string, unknown>, ttlSeconds: number): string {
   const body = b64url(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds }));
@@ -72,7 +72,7 @@ export function publicCode(len = 6): string {
 }
 
 export const PHONE_COOKIE = "dea_phone";
-export const WA_VERIFY_COOKIE = "dea_wav"; // liga la confirmación por WhatsApp a este navegador
+export const CHALLENGE_COOKIE = "dea_sms_challenge";
 export const ADMIN_COOKIE = "dea_admin";
 // Este navegador ya hizo un pedido con ese número → podemos prellenar su dirección guardada.
 // (Confirmar el número no basta: alguien podría hacer que otra persona le mande su código.)

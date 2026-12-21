@@ -122,7 +122,7 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
           <div className="rounded-3xl bg-amber-50 p-6 text-amber-900">
             <div className="font-display text-3xl">Recibimos tu pago</div>
             <p className="mt-1 text-sm">
-              Tu pedido quedó en espera. Te contactaremos por WhatsApp para confirmarlo; si tienes prisa, escríbenos al{" "}
+              Tu pedido está en espera de revisión. No vuelvas a pagar. Si necesitas ayuda, escríbenos al{" "}
               <a href={`https://wa.me/${RESTAURANT.whatsappE164}`} className="font-semibold underline">
                 {RESTAURANT.whatsappDisplay}
               </a>

@@ -1,14 +1,13 @@
 "use client";
 
 import { motion, useScroll, useTransform } from "motion/react";
-import { MessageCircle } from "lucide-react";
+import { Utensils } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useCart } from "@/lib/store";
-import { RESTAURANT } from "@/lib/whatsapp";
 
 /**
  * Floating mobile CTA — aparece cuando el carrito no está abierto
- * y permite pedir el bestseller con un tap, o saltar al carrito.
+ * y permite volver al menú o al carrito.
  */
 export function FloatingCTA() {
   const [visible, setVisible] = useState(false);
@@ -35,13 +34,11 @@ export function FloatingCTA() {
     >
       <div className="flex items-center gap-2 rounded-full border-2 border-ink-900 bg-cream p-1.5 shadow-2xl">
         <a
-          href={`https://wa.me/${RESTAURANT.whatsappE164}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-[#25D366] text-sm font-bold text-white"
+          href="#menu"
+          className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-brand-500 text-sm font-bold text-white"
         >
-          <MessageCircle className="h-4 w-4" />
-          WhatsApp
+          <Utensils className="h-4 w-4" />
+          Ver menú
         </a>
         <button
           type="button"

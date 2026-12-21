@@ -32,7 +32,7 @@ export function baseUrl(req: NextRequest): string {
 }
 
 export function verifiedPhoneFrom(req: NextRequest): string | null {
-  const t = verifyToken<{ p: string }>("phone", req.cookies.get(PHONE_COOKIE)?.value);
+  const t = verifyToken<{ p: string }>("sms-phone", req.cookies.get(PHONE_COOKIE)?.value);
   return t?.p ?? null;
 }
 

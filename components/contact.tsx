@@ -55,7 +55,7 @@ export function Contact() {
                 <MessageCircle className="h-6 w-6" />
               </div>
               <h3 className="mt-6 font-display text-4xl">WhatsApp</h3>
-              <p className="mt-2 text-white/90">La forma más rápida de pedir.</p>
+              <p className="mt-2 text-white/90">¿Tienes dudas? Escríbenos.</p>
               <div className="mt-auto pt-6 font-display text-3xl">
                 {RESTAURANT.whatsappDisplay}
               </div>

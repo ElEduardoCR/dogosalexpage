@@ -1,53 +1,72 @@
 import "server-only";
+import { hashOtp, randomOtp, safeEqual } from "./security";
 
-/**
- * Envío de SMS. Proveedor: Twilio (API REST, sin SDK).
- *   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN y
- *   TWILIO_MESSAGING_SERVICE_SID  (recomendado)  o  TWILIO_FROM (+1...)
- * Sin credenciales (desarrollo) el mensaje se imprime en la consola.
- */
-export function smsConfigured(): boolean {
-  return Boolean(
-    process.env.TWILIO_ACCOUNT_SID &&
-      process.env.TWILIO_AUTH_TOKEN &&
-      (process.env.TWILIO_MESSAGING_SERVICE_SID || process.env.TWILIO_FROM),
-  );
+// Solo se selecciona un proveedor. Nunca se compra saldo ni se deriva a un servicio de pago.
+export type Provider = "descope" | "textbelt-free";
+
+export function smsProvider(): Provider | null {
+  if (process.env.SMS_PROVIDER === "textbelt-free") return "textbelt-free";
+  if (process.env.SMS_PROVIDER && process.env.SMS_PROVIDER !== "descope") return null;
+  return process.env.DESCOPE_PROJECT_ID?.trim() ? "descope" : null;
 }
 
-export async function sendSms(phone10: string, body: string): Promise<{ ok: boolean; error?: string }> {
-  const to = `+52${phone10}`;
-  if (!smsConfigured()) {
-    if (process.env.NODE_ENV === "production") {
-      return { ok: false, error: "SMS no configurado" };
-    }
-    console.log(`📱 [SMS DEV] a ${to}: ${body}`);
-    return { ok: true };
+export const OTP_TTL_SECONDS = 3 * 60;
+
+// No reenviar al navegador respuestas, JWT, datos personales ni mensajes internos del proveedor.
+async function descope(action: "signup-in" | "verify", phone: string, code?: string) {
+  const res = await fetch(`https://api.descope.com/v1/auth/otp/${action}/sms`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.DESCOPE_PROJECT_ID!.trim()}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ loginId: `+52${phone}`, code }),
+    signal: AbortSignal.timeout(10000),
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (!res.ok) {
+    console.warn("Descope SMS", action, res.status);
+    if (action === "verify" && res.status === 400) return null;
+    throw new Error("Proveedor de SMS no disponible");
   }
-  const sid = process.env.TWILIO_ACCOUNT_SID!;
-  const auth = Buffer.from(`${sid}:${process.env.TWILIO_AUTH_TOKEN}`).toString("base64");
-  const params = new URLSearchParams({ To: to, Body: body });
-  if (process.env.TWILIO_MESSAGING_SERVICE_SID) {
-    params.set("MessagingServiceSid", process.env.TWILIO_MESSAGING_SERVICE_SID);
-  } else {
-    params.set("From", process.env.TWILIO_FROM!);
+  return (await res.json()) as {
+    user?: { phone?: string; verifiedPhone?: boolean; test?: boolean };
+    errorCode?: string;
+  };
+}
+
+/** El valor devuelto es un marcador, nunca el código original. */
+export async function sendSms(provider: Provider, phone: string, challenge: string): Promise<string> {
+  if (provider === "descope") {
+    const data = await descope("signup-in", phone);
+    if (!data || data.errorCode) throw new Error("SMS rechazado");
+    return "descope:sent";
   }
-  try {
-    const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${auth}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: params,
-    });
-    if (!res.ok) {
-      const txt = await res.text();
-      console.error("Twilio error", res.status, txt);
-      return { ok: false, error: "No se pudo enviar el SMS" };
-    }
-    return { ok: true };
-  } catch (e) {
-    console.error("Twilio fetch error", e);
-    return { ok: false, error: "No se pudo enviar el SMS" };
+
+  // Piloto opcional sin cuenta. La clave pública de Textbelt sólo habilita su cupo gratuito.
+  const code = randomOtp();
+  const res = await fetch("https://textbelt.com/text", {
+    method: "POST",
+    body: new URLSearchParams({
+      phone: `+52${phone}`,
+      message: `Dogos El Alex: tu codigo es ${code}. Vence en 3 min. No lo compartas.`,
+      key: "textbelt",
+    }),
+    signal: AbortSignal.timeout(10000),
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (!res.ok || (await res.json()).success !== true) throw new Error("SMS rechazado");
+  return "textbelt-free:" + hashOtp(`${challenge}:${phone}`, code);
+}
+
+export async function verifySms(provider: Provider, phone: string, code: string, id: string, marker: string) {
+  if (provider === "descope") {
+    if (marker !== "descope:sent") return false;
+    const data = await descope("verify", phone, code);
+    const user = data?.user;
+    return !data?.errorCode && user?.verifiedPhone === true && !user.test && user.phone === `+52${phone}`;
   }
+  return safeEqual(marker, "textbelt-free:" + hashOtp(`${id}:${phone}`, code));
 }

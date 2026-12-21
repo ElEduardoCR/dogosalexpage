@@ -10,11 +10,10 @@ import { formatMXN } from "@/lib/menu";
  * (ventana de atención de WhatsApp → mensajes de texto libre sin costo).
  * Nunca truena el flujo del pedido: si falla, sólo se registra en consola.
  */
-// Para quedar dentro de los 1,000 mensajes gratis al mes de Meta mandamos
-// sólo lo esencial: "recibido" y "en camino". El resto se ve en la página.
 type Kind = "received" | "on_the_way";
 
 export async function notifyCustomer(webOrderId: string, kind: Kind): Promise<void> {
+  if (process.env.WHATSAPP_ORDER_NOTIFICATIONS !== "true") return;
   if (!waConfigured() && process.env.WHATSAPP_DRY_RUN !== "true") return;
   try {
     const { rows } = await db().query(
