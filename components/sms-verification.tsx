@@ -15,7 +15,12 @@ export interface KnownCustomer {
 
 type VerifyMethod = "sms" | "unavailable";
 type Action = "send" | "verify" | "change";
-type Session = { phone: string | null; customer: KnownCustomer | null; verifyMethod: VerifyMethod };
+type Session = {
+  phone: string | null;
+  customer: KnownCustomer | null;
+  verifyMethod: VerifyMethod;
+  pending?: { phone: string; expiresIn: number; retryIn: number } | null;
+};
 
 type Props = {
   canRequest?: boolean;
@@ -30,7 +35,7 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
   const id = useId();
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
-  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ phone: string; until: number } | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<Action | null>(null);
   const inFlight = useRef(false);
@@ -38,31 +43,31 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
   const [method, setMethod] = useState<VerifyMethod | null>(null);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [cooldown, setCooldown] = useState<{ phone: string; until: number } | null>(null);
-  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [now, setNow] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const normalized = normalizePhone(phone);
   const phoneOk = Boolean(normalized);
-  const otpSent = !!normalized && normalized === sentTo;
+  const otpSent = !!normalized && normalized === pending?.phone;
   const isVerified = Boolean(verifiedPhone && normalized === verifiedPhone);
 
-  const resendIn = cooldown?.phone === normalized ? secondsLeft : 0;
+  const remaining = (until: number) => Math.max(0, Math.ceil((until - now) / 1000));
+  const resendIn = cooldown && cooldown.phone === normalized ? remaining(cooldown.until) : 0;
+  const expiresIn = pending ? remaining(pending.until) : 0;
+  const expired = otpSent && expiresIn === 0;
+  const running = Math.max(cooldown?.until ?? 0, pending?.until ?? 0) > now;
 
-  // El navegador puede volver de la app de mensajes después de varios segundos.
+  // El navegador puede pausar los intervalos mientras el cliente lee el SMS.
   useEffect(() => {
-    if (!cooldown) return;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((cooldown.until - Date.now()) / 1000));
-      setSecondsLeft(remaining);
-      if (!remaining) setCooldown(null);
-    };
+    if (!running) return;
+    const tick = () => setNow(Date.now());
     const timer = setInterval(tick, 1000);
     document.addEventListener("visibilitychange", tick);
     return () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [cooldown]);
+  }, [running]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -78,6 +83,13 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
           setVerifiedPhone(data.phone);
           setPhone(data.phone);
           onVerified?.(data.phone, data.customer);
+        } else if (data.pending) {
+          const { phone, expiresIn, retryIn } = data.pending;
+          const start = Date.now();
+          setNow(start);
+          setPhone(phone);
+          setPending({ phone, until: start + expiresIn * 1000 });
+          setCooldown({ phone, until: start + retryIn * 1000 });
         }
       })
       .catch(() => {
@@ -121,13 +133,13 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
       });
       const d = await res.json();
       const sent = res.ok && d.sent === true;
-      const retry = Number.isFinite(d.retryIn) ? Math.ceil(d.retryIn) : sent ? 45 : 0;
-      if (retry > 0) {
-        setSecondsLeft(retry);
-        setCooldown({ phone: normalized, until: Date.now() + retry * 1000 });
+      const start = Date.now();
+      setNow(start);
+      if (Number.isFinite(d.retryIn)) {
+        setCooldown({ phone: normalized, until: start + d.retryIn * 1000 });
       }
       if (!sent) return setError(d.error || "No se pudo enviar el SMS. Intenta de nuevo.");
-      setSentTo(normalized);
+      setPending({ phone: normalized, until: start + (d.expiresIn ?? 180) * 1000 });
       setCode("");
       requestAnimationFrame(() => codeInput.current?.focus());
     } catch {
@@ -138,7 +150,7 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
   };
 
   const verifyCode = async (value: string) => {
-    if (!otpSent || value.length !== 6 || !normalized || !begin("verify")) return;
+    if (!otpSent || expired || value.length !== 6 || !normalized || !begin("verify")) return;
     try {
       const res = await fetch("/api/otp/verify", {
         method: "POST",
@@ -154,7 +166,7 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
       }
       setVerifiedPhone(normalized);
       setCooldown(null);
-      setSentTo(null);
+      setPending(null);
       setCode("");
       onVerified?.(normalized, d.customer ?? null);
     } catch {
@@ -171,7 +183,7 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
       if (!res.ok) throw new Error("me");
       setVerifiedPhone(null);
       setPhone("");
-      setSentTo(null);
+      setPending(null);
       setCode("");
       onReset?.();
     } catch {
@@ -253,11 +265,18 @@ export function SmsVerification({ canRequest = true, disabled = false, onVerifie
               Al pulsar el botón, aceptas recibir un solo SMS de Dogos El Alex con tu código. Cada reenvío solicita otro SMS.
             </p>
           </div>
-          {otpSent && (
+          {expired && busy !== "verify" ? (
+            <p role="status" className="rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Tu código venció. Pulsa «Reenviar código» para recibir uno nuevo.
+            </p>
+          ) : otpSent && (
             <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
               <label className="block text-sm font-bold text-ink-800" htmlFor={id + "-otp"}>Código de 6 dígitos</label>
               <p role="status" id={id + "-status"} className="mt-1 text-sm text-ink-700">
-                {busy === "verify" ? "Verificando el código…" : `Enviamos un SMS al ${formatPhone(normalized!)}. El código vence en 3 minutos.`}
+                {busy === "verify" ? "Verificando el código…" : `Enviamos un SMS al ${formatPhone(normalized!)}.`}
+              </p>
+              <p role="timer" className="mt-1 text-sm font-semibold tabular-nums text-ink-800">
+                El código vence en {Math.floor(expiresIn / 60)}:{String(expiresIn % 60).padStart(2, "0")}
               </p>
               <input
                 ref={codeInput}

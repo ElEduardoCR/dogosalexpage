@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
       req.cookies.get(CHALLENGE_COOKIE)?.value,
     );
     if (!challenge?.id || challenge.p !== phone) {
-      return fail("Solicita un código desde este dispositivo.", 400, "OTP_INVALID");
+      return fail("El código venció o se pidió en otro navegador. Solicita otro aquí.", 400, "OTP_INVALID");
     }
     const r = await verifyOtp(phone, code, challenge.id);
     if (!r.ok) return fail(r.error, r.status, "OTP_INVALID");

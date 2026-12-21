@@ -29,7 +29,8 @@ Sitio web oficial de **Dogos El Alex** — dogos, burgers y burritos desde 1990,
 
 ### Verificación por SMS
 
-- Configura `DESCOPE_PROJECT_ID` en el servidor y el conector de SMS de Descope con vencimiento de tres minutos en Authentication Methods → One-time Password. El proyecto debe ser exclusivo para la página. No uses usuarios de prueba para autorizar ventas.
+- Configura `DESCOPE_PROJECT_ID` en el servidor. En Descope, abre Authentication Methods → One-time Password, activa Enable API & SDK y configura el conector de SMS con vencimiento de tres minutos. El proyecto debe ser exclusivo para la página. No uses usuarios de prueba para autorizar ventas.
+- Si el cliente vuelve al carrito o recarga en el mismo navegador, puede completar la verificación mientras el código siga vigente. El contador recupera el tiempo restante del servidor sin enviar otro SMS.
 - Abre `/verificar` para comprobar un teléfono incluso con caja cerrada. Esto no cobra ni genera una orden. El mismo navegador conservará la verificación para el siguiente pedido.
 - Los envíos se reservan en PostgreSQL antes de llamar al proveedor. Se permite uno por minuto por teléfono, cuatro por hora por teléfono, doce por hora por IP y hasta 100 al mes UTC. El [cupo de Descope](https://www.descope.com/pricing) también cuenta las llamadas y los SMS iniciados fuera de esta web. No hay cambio automático a un proveedor de pago. Si falla el SMS, la página conserva el carrito.
 - Para una prueba independiente con la clave pública de Textbelt, se puede seleccionar explícitamente `SMS_PROVIDER=textbelt-free`. Se limita a un mensaje cada 24 horas para todo el sitio. El modo habitual es `descope`.

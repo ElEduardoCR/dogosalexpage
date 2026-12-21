@@ -11,6 +11,20 @@ type Denied = { ok: false; error: string; status: 400 | 429 | 503; retryIn?: num
 const unavailable: Denied = { ok: false, status: 503, error: "No pudimos enviar el SMS. Intenta más tarde." };
 const expired: Denied = { ok: false, status: 400, error: "El código venció o ya se usó. Solicita otro." };
 
+// Medir desde la reserva en la base de datos, también al volver del lector de SMS.
+const timers = `ceil(extract(epoch from (expires_at - now())))::int as "expiresIn",
+  greatest(0, ${RESEND_SECONDS} - floor(extract(epoch from (now() - created_at)))::int) as "retryIn"`;
+type Timers = { expiresIn: number; retryIn: number };
+
+export async function pendingOtp(id: string, phone: string) {
+  const { rows: [row] } = await db().query<Timers>(
+    `select ${timers} from web_otp_codes
+      where id=$1 and phone=$2 and consumed_at is null and expires_at>now() and attempts<$3`,
+    [id, phone, MAX_ATTEMPTS],
+  );
+  return row ? { phone, ...row } : null;
+}
+
 // Reservar antes de llamar a la red. El bloqueo dura sólo lo que duran las consultas.
 // El registro documenta la solicitud explícita de un SMS y limita también los reintentos fallidos.
 async function reserve(provider: Provider, phone: string, ip: string | null) {
@@ -55,7 +69,7 @@ async function reserve(provider: Provider, phone: string, ip: string | null) {
 export async function sendOtp(
   phone: string,
   ip: string | null,
-): Promise<{ ok: true; id: string; retryIn: number } | Denied> {
+): Promise<({ ok: true; id: string } & Timers) | Denied> {
   const provider = smsProvider();
   if (!provider) return unavailable;
   const result = await reserve(provider, phone, ip);
@@ -73,8 +87,8 @@ export async function sendOtp(
   }
   // Un envío fallido no sustituye el código anterior. Un envío exitoso lo invalida.
   const active = await withTx(async (c) => {
-    const sent = await c.query(
-      "update web_otp_codes set code_hash=$2 where id=$1 and consumed_at is null and expires_at>now() returning created_at",
+    const sent = await c.query<Timers>(
+      `update web_otp_codes set code_hash=$2 where id=$1 and consumed_at is null and expires_at>now() returning ${timers}`,
       [id, marker],
     );
     if (!sent.rowCount) return false;
@@ -82,9 +96,9 @@ export async function sendOtp(
       "update web_otp_codes set consumed_at=now() where phone=$1 and id<>$2 and consumed_at is null and created_at <= (select created_at from web_otp_codes where id=$2)",
       [phone, id],
     );
-    return true;
+    return sent.rows[0];
   });
-  return active ? { ok: true, id, retryIn: RESEND_SECONDS } : expired;
+  return active ? { ok: true, id, ...active } : expired;
 }
 
 export interface KnownCustomer {

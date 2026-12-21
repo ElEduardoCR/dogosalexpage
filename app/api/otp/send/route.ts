@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
         },
       );
     }
-    const res = ok({ sent: true, retryIn: r.retryIn });
+    const res = ok({ sent: true, retryIn: r.retryIn, expiresIn: r.expiresIn });
     res.cookies.set(CHALLENGE_COOKIE, signToken("sms-challenge", { p: phone, id: r.id }, OTP_TTL_SECONDS), {
       ...cookieBase,
       maxAge: OTP_TTL_SECONDS,
