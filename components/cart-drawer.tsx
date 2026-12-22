@@ -8,13 +8,9 @@ import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2, ShoppingBag, X, ArrowRight, Bike, Store } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
-import {
-  computeTotals,
-  FREE_DELIVERY_THRESHOLD,
-  ONLINE_PAYMENT_THRESHOLD,
-  type Fulfillment,
-} from "@/lib/pricing";
+import { computeTotals, FREE_DELIVERY_THRESHOLD, type Fulfillment } from "@/lib/pricing";
 import { CheckoutForm } from "./checkout-form";
+import { ServiceFeeRow } from "./service-fee-row";
 import { useMenu } from "./menu-provider";
 import { saveLastOrder } from "./last-order";
 import { cn } from "@/lib/utils";
@@ -34,17 +30,19 @@ export function CartDrawer() {
 
   const [step, setStep] = useState<"cart" | "checkout">("cart");
   const [submitting, setSubmitting] = useState(false);
+  const [preferredPayment, setPreferredPayment] = useState<"cash" | "online">("cash");
+  const paymentMethod = status.onlineRequired ? "online" : preferredPayment;
+  const effectiveMode: Fulfillment = mode ?? "pickup";
+  const totals = computeTotals(subtotal, effectiveMode);
   // Conserva el identificador al salir y volver al mismo carrito tras un error de red.
   const requestId = useRef<string | null>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   useEffect(() => {
     requestId.current = null;
-  }, [lines, mode]);
+  }, [lines, mode, paymentMethod, totals.total]);
   useEffect(() => {
     if (scrollArea.current) scrollArea.current.scrollTop = 0;
   }, [step]);
-  const effectiveMode: Fulfillment = mode ?? "pickup";
-  const totals = computeTotals(subtotal, effectiveMode);
 
   useEffect(() => {
     if (!isOpen) {
@@ -56,7 +54,8 @@ export function CartDrawer() {
   // Cerrar con Esc
   useEffect(() => {
     if (!isOpen || submitting) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    // El diálogo del cargo por servicio consume primero la tecla Escape.
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, close, submitting]);
@@ -69,7 +68,10 @@ export function CartDrawer() {
   }, [isOpen]);
 
   useEffect(() => {
-    if (lines.length === 0) setStep("cart");
+    if (lines.length === 0) {
+      setStep("cart");
+      setPreferredPayment("cash");
+    }
   }, [lines.length]);
 
   const onPlaced = (token: string, code: string) => {
@@ -214,6 +216,8 @@ export function CartDrawer() {
                       onPlaced={onPlaced}
                       onSubmitting={setSubmitting}
                       requestId={requestId}
+                      paymentMethod={paymentMethod}
+                      onPaymentChange={setPreferredPayment}
                     />
                   </motion.div>
                 )}
@@ -221,11 +225,12 @@ export function CartDrawer() {
             </div>
 
             {lines.length > 0 && step === "cart" && (
-              <motion.div initial={{ y: 60, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="border-t border-ink-100 bg-white px-6 py-5">
+              <motion.div initial={{ y: 60, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="max-h-[60dvh] overflow-y-auto border-t border-ink-100 bg-white px-6 py-4">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-ink-500">Subtotal</span>
                   <span className="font-semibold text-ink-700">{formatMXN(totals.subtotal)}</span>
                 </div>
+                <ServiceFeeRow amount={totals.serviceFee} />
                 {effectiveMode === "delivery" && (
                   <div className="mt-1 flex items-center justify-between text-sm">
                     <span className="text-ink-500">Envío</span>
@@ -238,13 +243,15 @@ export function CartDrawer() {
                   <span className="font-display text-2xl text-ink-900">Total</span>
                   <span className="font-display text-3xl text-brand-500">{formatMXN(totals.total)}</span>
                 </div>
-                <p className="mt-2 text-xs text-ink-500">
+                <p role="status" className="mt-2 text-xs leading-relaxed text-ink-500">
                   {effectiveMode === "delivery" && totals.subtotal < FREE_DELIVERY_THRESHOLD
                     ? `Te faltan ${formatMXN(FREE_DELIVERY_THRESHOLD - totals.subtotal)} para envío gratis. `
                     : ""}
-                  {totals.subtotal < ONLINE_PAYMENT_THRESHOLD
-                    ? "Confirmas tu celular por SMS y pagas en efectivo."
-                    : "Confirmas tu celular por SMS y pagas en línea antes de que preparemos tu pedido."}
+                  {!status.acceptingOrders
+                    ? "Los pedidos en línea cierran a medianoche."
+                    : status.onlineRequired
+                      ? "Confirma tu celular por SMS y paga en línea antes de medianoche."
+                      : "Confirma tu celular por SMS. Aceptamos efectivo y pago en línea. Desde las 10:30 p. m. solo pago en línea."}
                 </p>
                 <motion.button
                   type="button"

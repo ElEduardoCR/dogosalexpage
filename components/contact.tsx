@@ -73,12 +73,12 @@ export function Contact() {
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-500">
               <Clock className="h-6 w-6" />
             </div>
-            <h3 className="mt-6 font-display text-2xl text-ink-900">Horario</h3>
-            <p className="mt-2 text-ink-500">Abiertos todos los días</p>
+            <h3 className="mt-6 font-display text-2xl text-ink-900">Pedidos en línea</h3>
+            <p className="mt-2 text-ink-500">Todos los días · Hora de Delicias</p>
             <p className="mt-4 font-display text-3xl text-ink-900">
-              19:00 – 02:00
+              7 p. m. a medianoche
             </p>
-            <p className="mt-1 text-sm text-ink-400">Lun a Dom</p>
+            <p className="mt-2 text-sm text-ink-600">Desde las 10:30 p. m. solo aceptamos pagos en línea.</p>
           </motion.div>
 
           {/* Ubicación */}

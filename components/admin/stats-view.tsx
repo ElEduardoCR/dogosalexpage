@@ -58,9 +58,11 @@ export function StatsView() {
           {p && (
             <div className="mt-4 grid grid-cols-2 gap-3">
               <Tile label="Envíos para el repartidor" value={formatMXN(p.deliveryFees)} hint={p.paidDeliveries === 1 ? "1 envío cobrado" : `${p.paidDeliveries} envíos cobrados`} accent />
+              <Tile label="Envíos pagados en línea" value={formatMXN(p.onlineDeliveryFees)} hint="Parte de los envíos que el negocio paga al repartidor" />
               <Tile label="Entregas a domicilio" value={String(p.deliveries)} hint={`${p.freeDeliveries} gratis (pedido de $200 o más)`} />
               <Tile label="Pedidos para recoger" value={String(p.pickups)} />
-              <Tile label="Venta web (productos)" value={formatMXN(p.webSales)} hint="Sin envíos" />
+              <Tile label="Venta web (productos)" value={formatMXN(p.webSales)} hint="Solo productos y extras" />
+              <Tile label="Cargos por servicio" value={formatMXN(p.serviceFees)} hint="Ingresan a caja" />
             </div>
           )}
 
@@ -75,9 +77,11 @@ export function StatsView() {
                     <th className="px-4 py-3">Día</th>
                     <th className="px-4 py-3 text-right">Entregas</th>
                     <th className="px-4 py-3 text-right">Envíos cobrados</th>
-                    <th className="px-4 py-3 text-right">$ Envío</th>
+                    <th className="px-4 py-3 text-right">Total de envíos</th>
+                    <th className="px-4 py-3 text-right">De estos, en línea</th>
                     <th className="px-4 py-3 text-right">Recoger</th>
-                    <th className="px-4 py-3 text-right">Venta web</th>
+                    <th className="px-4 py-3 text-right">Productos</th>
+                    <th className="px-4 py-3 text-right">Cargos por servicio</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -89,8 +93,10 @@ export function StatsView() {
                       <td className="px-4 py-3 text-right">{d.deliveries}</td>
                       <td className="px-4 py-3 text-right">{d.paidDeliveries}</td>
                       <td className="px-4 py-3 text-right font-bold text-brand-700">{formatMXN(d.deliveryFees)}</td>
+                      <td className="px-4 py-3 text-right">{formatMXN(d.onlineDeliveryFees)}</td>
                       <td className="px-4 py-3 text-right">{d.pickups}</td>
                       <td className="px-4 py-3 text-right">{formatMXN(d.webSales)}</td>
+                      <td className="px-4 py-3 text-right">{formatMXN(d.serviceFees)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -110,7 +116,7 @@ function Tile({ label, value, hint, accent = false }: { label: string; value: st
   return (
     <div className={cn("rounded-3xl p-4 shadow-sm ring-1", accent ? "bg-brand-500 text-white ring-brand-600" : "bg-white ring-ink-100")}>
       <div className={cn("text-xs font-semibold", accent ? "text-white/80" : "text-ink-500")}>{label}</div>
-      <div className="mt-1 font-display text-3xl leading-none">{value}</div>
+      <div className="mt-1 break-words font-display text-2xl leading-none sm:text-3xl">{value}</div>
       {hint && <div className={cn("mt-1 text-xs", accent ? "text-white/80" : "text-ink-500")}>{hint}</div>}
     </div>
   );

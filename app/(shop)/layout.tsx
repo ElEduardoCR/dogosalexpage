@@ -13,7 +13,7 @@ async function loadMenu(): Promise<MenuData> {
     return await getWebMenu();
   } catch (e) {
     console.error("No se pudo cargar el menú del sistema", e);
-    return { items: [], extras: [], status: { open: false, acceptingOrders: false } };
+    return { items: [], extras: [], status: { open: false, acceptingOrders: false, onlineRequired: false, changesInMs: null } };
   }
 }
 

@@ -8,6 +8,7 @@ import { formatMXN } from "@/lib/menu";
 import type { TrackingView, WebOrderStatus } from "@/lib/types";
 import { RESTAURANT } from "@/lib/whatsapp";
 import { cn } from "@/lib/utils";
+import { ServiceFeeRow } from "./service-fee-row";
 import { PaymentPanel } from "./payment-panel";
 import { saveLastOrder } from "./last-order";
 
@@ -197,6 +198,7 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
         </ul>
         <div className="mt-3 space-y-1 border-t border-dashed border-ink-200 pt-3 text-sm">
           <div className="flex justify-between"><span className="text-ink-500">Subtotal</span><span>{formatMXN(order.subtotal)}</span></div>
+          {order.serviceFee > 0 && <ServiceFeeRow amount={order.serviceFee} />}
           {order.fulfillment === "delivery" && (
             <div className="flex justify-between"><span className="text-ink-500">Envío</span><span>{order.deliveryFee ? formatMXN(order.deliveryFee) : "Gratis"}</span></div>
           )}

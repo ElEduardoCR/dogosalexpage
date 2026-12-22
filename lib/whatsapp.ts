@@ -6,6 +6,6 @@ export const RESTAURANT = {
   city: "Cd. Delicias, Chih.",
   address: "Calle 3a Oriente s/n, Plaza AMDA, Cd. Delicias, Chih.",
   mapsUrl: "https://www.google.com/maps/search/?api=1&query=Plaza%20AMDA%20Calle%203a%20Oriente%20Delicias%20Chihuahua",
-  hours: "Lun–Dom · 19:00 – 02:00",
+  hours: "Pedidos web · 7 p. m. a medianoche",
   delivery: "A domicilio en Delicias (hasta 10 km)",
 };

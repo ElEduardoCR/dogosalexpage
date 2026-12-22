@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Bike, Store, Clock } from "lucide-react";
 import { useCart } from "@/lib/store";
-import { DELIVERY_FEE, FREE_DELIVERY_THRESHOLD, type Fulfillment } from "@/lib/pricing";
+import { DELIVERY_FEE, FREE_DELIVERY_THRESHOLD, SERVICE_FEE_PERCENT, type Fulfillment } from "@/lib/pricing";
 import { formatMXN } from "@/lib/menu";
 import { useMenu } from "./menu-provider";
 import { RESTAURANT } from "@/lib/whatsapp";
@@ -83,7 +83,7 @@ export function ModeChooser() {
                 icon={<Store className="h-7 w-7" />}
                 title="Para recoger"
                 subtitle="Pasas por él a la sucursal"
-                detail="Sin costo extra"
+                detail="Sin costo de envío"
                 onClick={() => choose("pickup")}
               />
               <ModeCard
@@ -95,12 +95,21 @@ export function ModeChooser() {
               />
             </div>
 
+            <p className="mx-6 mb-5 text-center text-sm leading-relaxed text-ink-600">
+              En ambos casos se aplica un cargo por servicio del {SERVICE_FEE_PERCENT}% sobre los productos.
+              {status.acceptingOrders && (
+                <span className="mt-1 block font-semibold">
+                  {status.onlineRequired
+                    ? "Solo pago en línea hasta medianoche."
+                    : "Desde las 10:30 p. m. solo pago en línea. Pedidos hasta medianoche."}
+                </span>
+              )}
+            </p>
             {!status.acceptingOrders && (
               <div className="mx-5 mb-5 flex items-start gap-2 rounded-2xl bg-brand-50 p-3 text-sm text-brand-800">
                 <Clock className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>
-                  Ahorita estamos cerrados ({RESTAURANT.hours}). Puedes ver el menú; los pedidos se
-                  activan cuando abrimos.
+                  {RESTAURANT.hours}. Por ahora puedes consultar el menú. Los pedidos se activan al abrir caja.
                 </span>
               </div>
             )}

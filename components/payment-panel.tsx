@@ -11,7 +11,7 @@ const PK = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
 let stripePromise: ReturnType<typeof loadStripe> | null = null;
 const getStripe = () => (stripePromise ??= PK ? loadStripe(PK, { locale: "es-419" }) : null);
 
-/** Pago en línea para pedidos de $200 o más. */
+/** Pago en línea por el total del pedido confirmado por el servidor. */
 export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdate: (t: TrackingView) => void }) {
   const [busy, setBusy] = useState<null | "mp" | "mock">(null);
   const [error, setError] = useState<string | null>(null);
@@ -22,6 +22,9 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
   // (p. ej. el navegador integrado de una red social).
   const nothing = (!stripe || !PK || walletOk === false) && !mercadopago && !mock;
   const payBy = order.payBy ? new Date(order.payBy) : null;
+  const deadline = payBy?.toLocaleTimeString("es-MX", {
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/Chihuahua",
+  });
 
   const payMp = async () => {
     setBusy("mp");
@@ -63,13 +66,9 @@ export function PaymentPanel({ order, onUpdate }: { order: TrackingView; onUpdat
       <h2 className="mt-2 font-display text-4xl text-ink-900">Paga {formatMXN(order.total)}</h2>
       <p className="mt-1 text-sm text-ink-500">
         Tu pedido entra a cocina en cuanto se confirme el pago.
-        {payBy && (
-          <>
-            {" "}Tienes hasta las{" "}
-            {payBy.toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit", timeZone: "America/Chihuahua" })} para
-            pagar.
-          </>
-        )}
+        {deadline && (deadline === "00:00"
+          ? " Completa el pago antes de medianoche, hora de Delicias."
+          : ` Tienes hasta las ${deadline} para pagar, hora de Delicias.`)}
       </p>
       <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
         Al pagar aceptas que no hay cancelaciones ni devoluciones.

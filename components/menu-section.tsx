@@ -44,7 +44,7 @@ export function MenuSection() {
           {!status.acceptingOrders && (
             <div className="mx-auto mt-6 flex max-w-xl items-center justify-center gap-2 rounded-2xl bg-ink-900 px-5 py-3 text-sm text-cream">
               <Clock className="h-4 w-4 text-brand-400" />
-              Estamos cerrados ahorita · {RESTAURANT.hours}
+              Pedidos cerrados · {RESTAURANT.hours}
             </div>
           )}
         </motion.div>

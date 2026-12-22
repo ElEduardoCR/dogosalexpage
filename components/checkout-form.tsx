@@ -11,17 +11,24 @@ import { LocationPicker, type LatLng } from "./location-picker";
 import { checkDeliveryZone, DELIVERY_MAX_KM } from "@/lib/zone";
 import { useMenu } from "./menu-provider";
 import { SmsVerification, type KnownCustomer } from "./sms-verification";
+import { ServiceFeeRow } from "./service-fee-row";
+
+type PaymentMethod = "cash" | "online";
 
 export function CheckoutForm({
   onBack,
   onPlaced,
   onSubmitting,
   requestId,
+  paymentMethod,
+  onPaymentChange,
 }: {
   onBack: () => void;
   onPlaced: (token: string, code: string) => void;
   onSubmitting: (active: boolean) => void;
   requestId: React.RefObject<string | null>;
+  paymentMethod: PaymentMethod;
+  onPaymentChange: (method: PaymentMethod) => void;
 }) {
   const lines = useCart((s) => s.lines);
   const mode = useCart((s) => s.mode) ?? "pickup";
@@ -100,6 +107,8 @@ export function CheckoutForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode,
+          paymentMethod,
+          expectedTotal: totals.total,
           name,
           phone: verifiedPhone,
           lines: lines.map((l) => ({
@@ -123,6 +132,7 @@ export function CheckoutForm({
           forgetPhone();
           setVerificationKey((v) => v + 1);
         }
+        if (d.code === "ONLINE_REQUIRED") onPaymentChange("online");
         setError(d.error || "No se pudo crear el pedido. Intenta de nuevo.");
         return;
       }
@@ -241,9 +251,52 @@ export function CheckoutForm({
         </motion.fieldset>
       )}
 
-      {/* Resumen */}
+      {status.acceptingOrders && (
+        <fieldset disabled={busy} className="min-w-0">
+          <legend className="text-xs font-bold uppercase tracking-wider text-ink-700">Forma de pago</legend>
+          {!status.onlineRequired && (
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {(["cash", "online"] as const).map((method) => (
+                <label
+                  key={method}
+                  className={cn(
+                    "flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 px-2 py-3 text-sm font-semibold has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-600 has-[:focus-visible]:ring-offset-2",
+                    paymentMethod === method ? "border-brand-500 bg-brand-50 text-brand-800" : "border-ink-200 bg-white text-ink-700",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="paymentMethod"
+                    value={method}
+                    checked={paymentMethod === method}
+                    onChange={() => {
+                      onPaymentChange(method);
+                      setError(null);
+                    }}
+                    className="h-4 w-4 accent-brand-600"
+                  />
+                  {method === "cash" ? "Efectivo" : "En línea"}
+                </label>
+              ))}
+            </div>
+          )}
+          <p
+            role="status"
+            className={cn(
+              "mt-2 text-xs leading-relaxed",
+              status.onlineRequired ? "rounded-xl bg-brand-100 px-3 py-2 font-semibold text-brand-800" : "text-ink-600",
+            )}
+          >
+            {status.onlineRequired
+              ? "Desde las 10:30 p. m. el pago en línea es obligatorio. Cerramos los pedidos a medianoche."
+              : "Puedes pagar en efectivo si confirmas antes de las 10:30 p. m. Los pedidos cierran a medianoche."}
+          </p>
+        </fieldset>
+      )}
+
       <div className="rounded-2xl border border-dashed border-brand-300 bg-brand-50/50 p-4 text-sm">
         <Row label="Subtotal" value={formatMXN(totals.subtotal)} />
+        <ServiceFeeRow amount={totals.serviceFee} />
         {mode === "delivery" && (
           <Row label="Envío" value={totals.deliveryFee ? formatMXN(totals.deliveryFee) : "¡Gratis!"} />
         )}
@@ -251,19 +304,21 @@ export function CheckoutForm({
           <span className="font-display text-xl text-ink-900">Total</span>
           <span className="font-display text-2xl text-brand-500">{formatMXN(totals.total)}</span>
         </div>
-        <div className="mt-3 flex items-start gap-2 text-xs text-ink-600">
-          {totals.online ? (
-            <>
-              <CreditCard className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
-              Tu pedido entra a cocina cuando se confirme el pago en línea. No hay cancelaciones ni devoluciones.
-            </>
-          ) : (
-            <>
-              <Banknote className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
-              Cuando confirmes, tu pedido pasará directo a cocina. Pagas en efectivo {mode === "delivery" ? "al recibir" : "al recoger"}.
-            </>
-          )}
-        </div>
+        {status.acceptingOrders && (
+          <div className="mt-3 flex items-start gap-2 text-xs text-ink-600">
+            {paymentMethod === "online" ? (
+              <>
+                <CreditCard aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
+                Tu pedido entra a cocina cuando se confirme el pago en línea. No hay cancelaciones ni devoluciones.
+              </>
+            ) : (
+              <>
+                <Banknote aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
+                Cuando confirmes, tu pedido pasará directo a cocina. Pagas en efectivo {mode === "delivery" ? "al recibir" : "al recoger"}.
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {!status.acceptingOrders && <p role="status" className="text-sm font-medium text-red-700">Estamos cerrados en este momento.</p>}
@@ -275,14 +330,14 @@ export function CheckoutForm({
             onClick={submit}
             whileTap={{ scale: 0.98 }}
             disabled={busy || !status.acceptingOrders}
-            className={cn("btn-primary w-full px-3 disabled:opacity-50", validation && "opacity-80")}
+            className={cn("btn-primary w-full px-3 text-sm min-[390px]:text-base disabled:opacity-50", validation && "opacity-80")}
           >
             {submitting ? (
               <><Loader2 aria-hidden className="h-4 w-4 animate-spin" /> Confirmando…</>
             ) : (
               <>
                 <Send aria-hidden className="h-4 w-4 shrink-0" />
-                {totals.online ? "Continuar al pago" : "Confirmar pedido"} · {formatMXN(totals.total)}
+                {paymentMethod === "online" ? "Continuar al pago" : "Confirmar pedido"} · {formatMXN(totals.total)}
               </>
             )}
           </motion.button>

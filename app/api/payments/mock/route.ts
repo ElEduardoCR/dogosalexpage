@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { getOrderForPayment, getTracking, markPaid, mockPaymentsEnabled } from "@/lib/server/orders";
+import { assertPayable, getOrderForPayment, getTracking, markPaid, mockPaymentsEnabled } from "@/lib/server/orders";
 import { fail, handleError, ok, readJson } from "@/lib/server/http";
 
 export const runtime = "nodejs";
@@ -11,6 +11,7 @@ export async function POST(req: NextRequest) {
     const body = await readJson<{ token?: string }>(req);
     const w = await getOrderForPayment(body?.token ?? "");
     if (!w) return fail("Pedido no encontrado.", 404, "NOT_FOUND");
+    await assertPayable(w);
     await markPaid(w.id, "mock", `mock-${Date.now()}`, Number(w.total));
     return ok(await getTracking(w.tracking_token));
   } catch (e) {

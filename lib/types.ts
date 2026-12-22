@@ -18,6 +18,8 @@ export interface OrderLineInput {
 
 export interface CreateOrderInput {
   mode: Fulfillment;
+  paymentMethod: "cash" | "online";
+  expectedTotal: number;
   name: string;
   phone: string;
   lines: OrderLineInput[];
@@ -47,6 +49,7 @@ export interface TrackingView {
   customerName: string;
   items: OrderSnapshotLine[];
   subtotal: number;
+  serviceFee: number;
   deliveryFee: number;
   total: number;
   paymentMethod: "cash" | "online";

@@ -5,8 +5,8 @@
  */
 export type Fulfillment = "pickup" | "delivery";
 
-/** A partir de este subtotal (productos) se paga en línea y el envío es gratis. */
-export const ONLINE_PAYMENT_THRESHOLD = 200;
+export const SERVICE_FEE_PERCENT = 6.5;
+const SERVICE_BASIS_POINTS = SERVICE_FEE_PERCENT * 100;
 export const FREE_DELIVERY_THRESHOLD = 200;
 export const DELIVERY_FEE = 35;
 
@@ -15,19 +15,22 @@ export function deliveryFeeFor(subtotal: number, mode: Fulfillment): number {
   return subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : DELIVERY_FEE;
 }
 
-/** Todos confirman el celular. A partir del umbral se pide además el pago en línea. */
-export function requiresOnlinePayment(subtotal: number): boolean {
-  return subtotal >= ONLINE_PAYMENT_THRESHOLD;
+/** Los tres importes se suman en centavos. Sólo se redondea el cargo del pedido completo. */
+export function computeTotals(subtotal: number, mode: Fulfillment) {
+  const products = Math.round(subtotal * 100);
+  const service = Math.round((products * SERVICE_BASIS_POINTS) / 10_000);
+  const deliveryFee = deliveryFeeFor(products / 100, mode);
+  return {
+    subtotal: products / 100,
+    serviceFee: service / 100,
+    deliveryFee,
+    total: (products + service + deliveryFee * 100) / 100,
+  };
 }
 
-export function computeTotals(subtotal: number, mode: Fulfillment) {
-  const deliveryFee = deliveryFeeFor(subtotal, mode);
-  return {
-    subtotal,
-    deliveryFee,
-    total: subtotal + deliveryFee,
-    online: requiresOnlinePayment(subtotal),
-  };
+/** Reconstruye el desglose ya aceptado sin volver a cotizar pedidos anteriores. */
+export function savedServiceFee(total: number, subtotal: number, deliveryFee: number) {
+  return (Math.round(total * 100) - Math.round(subtotal * 100) - Math.round(deliveryFee * 100)) / 100;
 }
 
 export function normalizePhone(input: string): string | null {

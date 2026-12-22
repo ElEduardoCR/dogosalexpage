@@ -20,10 +20,11 @@ Sitio web oficial de **Dogos El Alex** — dogos, burgers y burritos desde 1990,
 1. Al entrar, el cliente elige **Para recoger** o **A domicilio** y se abre el menú.
 2. El menú (precios, disponibilidad, agotados y si estamos abiertos) se lee **en vivo** de la base del sistema. Fotos/descripciones/ocultos en `lib/menu.ts` (`PRESENTATION`).
 3. Antes de ordenar, el cliente solicita un SMS y valida el código de seis dígitos. El servidor vincula la sesión al teléfono durante 30 días en ese navegador. Cambiar de número requiere verificar el nuevo. El cliente revisa los datos y confirma el pedido desde la página.
-   - Menos de $200 en productos se paga en efectivo al recibir o recoger. El servicio a domicilio cuesta $35.
-   - Desde $200 en productos se requiere además la confirmación de Stripe o Mercado Pago. El envío es gratis.
+   - Se suma un cargo de servicio de 6.5% sobre el subtotal de productos con extras, redondeado una vez a centavos. El envío cuesta $35, gratis desde $200 en productos. El cargo no aumenta la base para obtener envío gratis.
+   - Antes de las 22:30 se elige efectivo o pago en línea sin restricción de importe. Desde las 22:30 se exige pago en línea. A medianoche se suspenden las ventas web aunque siga abierta la caja. El reloj del servidor usa America/Chihuahua y se requiere un turno nuevo para reabrir.
+   - El servidor valida el importe mostrado y el método elegido. El pago vence a los 30 minutos o a medianoche, lo que ocurra primero. Las confirmaciones recibidas después del cierre se registran para revisión sin enviar una comanda automática.
 4. **Zona de entrega** (`lib/zone.ts`, sin costo de API): se entrega si el punto está a ≤ 5.5 km del local, o a ≤ 10 km y dentro del municipio de Delicias (polígono de OpenStreetMap/INEGI). Así quedan fuera Rosales (8.9 km) y Meoqui (8.7 km). Se valida en la página y otra vez en el servidor.
-5. Al confirmarse, el pedido entra al sistema (`orders`/`order_items`, RPC `create_order`) → aparece solo en cocina y mesero (`🌐 Web · Domicilio/Recoger`). **El envío no entra al sistema ni a caja**: es del repartidor.
+5. Al confirmarse, el pedido entra al sistema (`orders`/`order_items`, RPC `create_order`) → aparece solo en cocina y mesero (`🌐 Web · Domicilio/Recoger`). El cargo por servicio se registra como línea sin preparación en caja. El envío es del repartidor y se mantiene separado. Si se pagó en línea, el negocio entrega ese importe al repartidor. Los pedidos anteriores conservan su importe original.
 6. El cliente sigue la preparación en `/pedido/<token>`. La web no necesita mensajes de WhatsApp para crear ni seguir el pedido.
 7. **Back office** `/repartidor` (contraseña `BACKOFFICE_PASSWORD`): Google Maps, dirección escrita, "Iniciar viaje", "Entregado" (cobra en el sistema sólo los productos). Clientes en `/repartidor/clientes`, **estadísticas de envíos** en `/repartidor/estadisticas`.
 
@@ -96,7 +97,7 @@ components/      # UI components
 
 lib/
 ├── menu.ts      # Presentación del menú (fotos, descripciones) por id del sistema
-├── pricing.ts   # Reglas: $200, envío $35
+├── pricing.ts   # Importes de productos, servicio y envío
 ├── store.ts     # Carrito (Zustand + persist)
 ├── server/      # Sólo servidor: DB, pedidos, OTP/SMS, pagos
 └── utils.ts     # cn() helper

@@ -74,10 +74,10 @@ export function DeliveryBoard() {
   const act = async (o: BackofficeOrder, action: Action) => {
     if (action === "start_route" && o.status !== "ready" && !confirm("Cocina aún no lo marca como listo. ¿Iniciar viaje de todos modos?")) return;
     if (
-      action === "delivered" && o.paymentStatus !== "paid" &&
+      action === "delivered" && o.paymentMethod === "cash" && o.paymentStatus !== "paid" &&
       !confirm(
         o.deliveryFee > 0
-          ? `¿Ya cobraste ${formatMXN(o.total)} en efectivo?\n\n${formatMXN(o.subtotal)} van a caja y ${formatMXN(o.deliveryFee)} de envío son tuyos.`
+          ? `¿Ya cobraste ${formatMXN(o.total)} en efectivo?\n\n${formatMXN(o.total - o.deliveryFee)} van a caja y ${formatMXN(o.deliveryFee)} de envío son tuyos.`
           : `¿Ya cobraste ${formatMXN(o.total)} en efectivo?`,
       )
     ) return;
@@ -322,15 +322,31 @@ function OrderCard({
               </span>
               <span className="font-display text-2xl">{formatMXN(o.total)}</span>
             </div>
-            {o.fulfillment === "delivery" && (
-              <div className="mt-1 space-y-0.5 text-xs font-semibold opacity-80">
-                <div className="flex justify-between"><span>Productos (a caja)</span><span>{formatMXN(o.subtotal)}</span></div>
-                <div className="flex justify-between">
-                  <span>Envío (tuyo)</span>
-                  <span>{o.deliveryFee > 0 ? formatMXN(o.deliveryFee) : "Gratis"}</span>
-                </div>
-              </div>
-            )}
+            <div className="mt-1 space-y-0.5 text-xs font-semibold">
+              <div className="flex justify-between"><span>Productos</span><span>{formatMXN(o.subtotal)}</span></div>
+              {o.serviceFee > 0 && (
+                <div className="flex justify-between"><span>Cargos por servicio</span><span>{formatMXN(o.serviceFee)}</span></div>
+              )}
+              {o.fulfillment === "delivery" && (
+                <>
+                  <div className="flex justify-between">
+                    <span>Envío del repartidor</span>
+                    <span>{o.deliveryFee > 0 ? formatMXN(o.deliveryFee) : "Gratis"}</span>
+                  </div>
+                  {o.deliveryFee > 0 && o.paymentMethod === "cash" && (
+                    <div className="flex justify-between border-t border-current/20 pt-1 font-bold">
+                      <span>A caja</span><span>{formatMXN(o.total - o.deliveryFee)}</span>
+                    </div>
+                  )}
+                  {o.paymentMethod === "online" && o.paymentStatus === "paid" && (
+                    <p className="mt-2 border-t border-current/20 pt-2 text-sm font-bold">
+                      No cobres al cliente. Ya pagó el pedido.
+                      {o.deliveryFee > 0 && ` El negocio te paga ${formatMXN(o.deliveryFee)} por el envío.`}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
           </div>
 
           {o.needsAttention && (

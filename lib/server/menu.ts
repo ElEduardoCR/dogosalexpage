@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "./db";
+import { orderHours } from "./order-hours";
 import {
   CATEGORY_FALLBACK_IMAGE,
   POS_CATEGORY_MAP,
@@ -30,7 +31,9 @@ export interface PosExtraRow {
 
 export interface StoreStatus {
   open: boolean; // hay un día abierto en el sistema (caja abierta)
-  acceptingOrders: boolean; // open || override de desarrollo
+  acceptingOrders: boolean;
+  onlineRequired: boolean;
+  changesInMs: number | null;
 }
 
 export interface WebMenu {
@@ -43,7 +46,7 @@ export async function fetchPosMenu(): Promise<{
   rows: PosMenuRow[];
   extras: PosExtraRow[];
   stock: Record<string, number> | null;
-  dayOpen: boolean;
+  openedAt: Date | null;
 }> {
   const pool = db();
   const [menuRes, extrasRes, dayRes] = await Promise.all([
@@ -60,7 +63,7 @@ export async function fetchPosMenu(): Promise<{
          from extras order by name`,
     ),
     pool.query(
-      `select current_stock from daily_inventory
+      `select current_stock, start_time from daily_inventory
         where end_time is null order by start_time desc limit 1`,
     ),
   ]);
@@ -69,7 +72,7 @@ export async function fetchPosMenu(): Promise<{
     rows: menuRes.rows as PosMenuRow[],
     extras: extrasRes.rows as PosExtraRow[],
     stock: dayOpen ? ((dayRes.rows[0].current_stock ?? {}) as Record<string, number>) : null,
-    dayOpen,
+    openedAt: dayRes.rows[0]?.start_time ?? null,
   };
 }
 
@@ -102,15 +105,25 @@ export function missingStock(
   return null;
 }
 
-export async function isDayOpen(): Promise<boolean> {
-  const { rowCount } = await db().query(`select 1 from daily_inventory where end_time is null limit 1`);
-  return (rowCount ?? 0) > 0;
+export async function currentStoreStatus(): Promise<StoreStatus> {
+  const { rows } = await db().query(
+    "select start_time from daily_inventory where end_time is null order by start_time desc limit 1",
+  );
+  return storeStatus(rows[0]?.start_time ?? null);
 }
 
-export function storeStatus(dayOpen: boolean): StoreStatus {
-  // Sólo para pruebas locales: en producción nunca se aceptan pedidos con el día cerrado.
+export function storeStatus(openedAt: Date | null, now = Date.now()): StoreStatus {
   const override = process.env.NODE_ENV !== "production" && process.env.ALLOW_ORDERS_WHEN_CLOSED === "true";
-  return { open: dayOpen, acceptingOrders: dayOpen || override };
+  const { midnight, onlineAt, closesAt, onlineRequired, afterClose } = orderHours(now);
+  // Una caja que quedó abierta al pasar medianoche no reactiva los pedidos al día siguiente.
+  const currentShift = !!openedAt && openedAt.getTime() >= midnight && openedAt.getTime() <= now;
+  const acceptingOrders = (currentShift || override) && !afterClose;
+  return {
+    open: !!openedAt,
+    acceptingOrders,
+    onlineRequired,
+    changesInMs: acceptingOrders ? (onlineRequired ? closesAt : onlineAt) - now : null,
+  };
 }
 
 export function toWebItem(row: PosMenuRow, stock: Record<string, number> | null): MenuItem | null {
@@ -132,7 +145,7 @@ export function toWebItem(row: PosMenuRow, stock: Record<string, number> | null)
 }
 
 export async function getWebMenu(): Promise<WebMenu> {
-  const { rows, extras, stock, dayOpen } = await fetchPosMenu();
+  const { rows, extras, stock, openedAt } = await fetchPosMenu();
   const items = rows
     .filter((r) => r.available)
     .map((r) => toWebItem(r, stock))
@@ -142,6 +155,6 @@ export async function getWebMenu(): Promise<WebMenu> {
     extras: extras
       .filter((e) => e.available)
       .map((e) => ({ id: e.id, name: e.name, price: Number(e.price) })),
-    status: storeStatus(dayOpen),
+    status: storeStatus(openedAt),
   };
 }

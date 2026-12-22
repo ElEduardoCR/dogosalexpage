@@ -11,6 +11,10 @@ const verify = jit("@/app/api/otp/verify/route.ts");
 const me = jit("@/app/api/me/route.ts");
 const orders = jit("@/app/api/orders/route.ts");
 const server = jit("@/lib/server/orders.ts");
+const { currentStoreStatus, storeStatus } = jit("@/lib/server/menu.ts");
+const { computeTotals, savedServiceFee } = jit("@/lib/pricing.ts");
+const { formatMXN } = jit("@/lib/menu.ts");
+const { getStats } = jit("@/lib/server/stats.ts");
 const sec = jit("@/lib/server/security.ts");
 const assert = require("node:assert/strict");
 const db = globalThis.__dogosPool;
@@ -73,6 +77,8 @@ const uuid = () => require("node:crypto").randomUUID();
 const payload = {
   name: "Prueba",
   mode: "pickup",
+  paymentMethod: "cash",
+  expectedTotal: 117.15,
   phone,
   requestId: uuid(),
   lines: [{ itemId: "1", qty: 2, extraIds: ["queso"], notes: "Sin cebolla" }],
@@ -140,6 +146,28 @@ async function test() {
   await json(await check(challenge), 400);
   assert.equal(await count(), 0);
   pass("Código de un solo uso. Verificar celular no crea ningún pedido");
+  assert.deepEqual(computeTotals(180, "delivery"), { subtotal: 180, serviceFee: 11.7, deliveryFee: 35, total: 226.7 });
+  assert.equal(formatMXN(226.7), "$226.70");
+  assert.equal(computeTotals(207, "pickup").total, 220.46);
+  assert.equal(computeTotals(199.99, "delivery").deliveryFee, 35);
+  assert.equal(computeTotals(200, "delivery").total, 213);
+  assert.equal(computeTotals(45, "pickup").total, 47.93);
+  assert.equal(computeTotals(90, "pickup").serviceFee, 5.85);
+  assert.equal(savedServiceFee(145, 110, 35), 0);
+  pass("Cargo único del 6.5% redondeado a centavos, envío por separado e históricos sin recotizar");
+
+  // Las pruebas se ejecutan a cualquier hora. Avanza sólo el reloj de los handlers y el turno de prueba.
+  const realNow = Date.now;
+  const day = new Date(realNow() + 86400000).toISOString().slice(0, 10);
+  const local = (time) => Date.parse(day + "T" + time + "-06:00");
+  const at = (time) => { Date.now = () => local(time); };
+  const shift = new Date(local("19:00:00"));
+  await db.query("update daily_inventory set start_time=$1", [shift]);
+  at("20:00:00");
+  const timeOrder = async (token) => {
+    await db.query("update web_orders set created_at=$1 where tracking_token=$2", [new Date(Date.now()), token]);
+    return server.getOrderForPayment(token);
+  };
   const post = (body, ck = auth) => orders.POST(reqFor(body, ck));
   await json(await post(payload, ""), 401);
   await json(await post({ ...payload, lines: [{ itemId: "1", qty: 5 }] }, ""), 401);
@@ -148,6 +176,11 @@ async function test() {
   await json(await post({ ...payload, lines: [{ itemId: "agotado", qty: 1 }] }), 409);
   assert.equal(await count(), 0);
   pass("Inventario y confirmación obligatoria, incluidas las órdenes de pago en línea");
+  assert.equal((await json(await post({ ...payload, expectedTotal: 110, serviceFee: 0 }), 409)).code, "PRICE_CHANGED");
+  await json(await post({ ...payload, expectedTotal: undefined }), 409);
+  await json(await post({ ...payload, paymentMethod: "unknown" }), 400);
+  assert.equal(await count(), 0);
+  pass("Bloquea métodos desconocidos y totales antiguos o alterados sin crear comandas");
   const results = await Promise.all([post(payload), post(payload)]);
   assert.deepEqual(results.map((x) => x.status).sort(), [200, 201]);
   const [a, b] = await Promise.all(results.map((x) => x.json()));
@@ -163,9 +196,15 @@ async function test() {
   assert.equal(order.status, "pending");
   assert.equal(order.external_id, "web-" + order.wid);
   assert(order.phone_verified);
-  assert.equal(Number(order.total), 110);
+  assert.equal(Number(order.total), 117.15);
   assert.match(order.waiter_name, /Recoger/);
-  const line = (await db.query("select * from order_items where order_id=$1", [order.id])).rows[0];
+  const { rows: [line, fee], rowCount } = await db.query("select * from order_items where order_id=$1 order by position", [order.id]);
+  assert.equal(rowCount, 2);
+  assert.equal(fee.menu_item_snapshot.category, "servicio");
+  assert.equal(fee.menu_item_snapshot.price, 7.15);
+  assert.deepEqual(fee.menu_item_snapshot.recipe, []);
+  assert.equal(fee.menu_item_snapshot.preparationTime, 0);
+  assert.equal(fee.quantity, 1);
   assert.equal(line.quantity, 2);
   assert.match(line.notes, /Sin cebolla/);
   assert.equal(line.extras[0].id, "queso");
@@ -178,6 +217,7 @@ async function test() {
   const ship = {
     ...payload,
     mode: "delivery",
+    expectedTotal: 152.15,
     requestId: uuid(),
     address: "Calle de prueba 123",
     lat: 28.19469,
@@ -186,25 +226,95 @@ async function test() {
   await json(await post({ ...ship, lat: 0 }), 422);
   const s = await json(await post(ship), 201);
   const track = await server.getTracking(s.token);
-  assert.equal(track.total, 145);
+  assert.equal(track.total, 152.15);
+  assert.equal(track.serviceFee, 7.15);
   assert.equal(track.deliveryFee, 35);
   assert.equal(
     Number((await db.query("select total from orders where waiter_name like '%Domicilio%'")).rows[0].total),
-    110,
+    117.15,
   );
   pass("Domicilio cobra $35 de envío fuera de caja y rechaza puntos fuera de zona");
-  const pay = await json(await post({ ...payload, requestId: uuid(), lines: [{ itemId: "1", qty: 5 }] }), 201);
+  const large = { ...payload, expectedTotal: 239.63, lines: [{ itemId: "1", qty: 5 }] };
+  const pay = await json(await post({ ...large, requestId: uuid(), paymentMethod: "online" }), 201);
   assert.equal(pay.requiresPayment, true);
   assert.equal(await count(), 2);
-  const w = await server.getOrderForPayment(pay.token);
-  assert.equal((await server.markPaid(w.id, "mock", "prueba", 224)).ok, false);
+  const w = await timeOrder(pay.token);
+  assert.equal((await server.markPaid(w.id, "mock", "prueba", 239.62)).ok, false);
   assert.equal(await count(), 2);
-  for (let i = 0; i < 2; i++) assert.equal((await server.markPaid(w.id, "mock", "prueba", 225)).ok, true);
+  for (let i = 0; i < 2; i++) assert.equal((await server.markPaid(w.id, "mock", "prueba", 239.63)).ok, true);
   assert.equal(await count(), 3);
-  pass("Pago en línea, importe incorrecto bloqueado. Doble confirmación de pago agrega una sola comanda");
+  pass("Bloquea diferencias de un centavo. Doble confirmación de pago agrega una sola comanda");
+
+  const prepaid = await json(await post({ ...ship, requestId: uuid(), paymentMethod: "online" }), 201);
+  assert(prepaid.requiresPayment);
+  const online = await timeOrder(prepaid.token);
+  await server.assertPayable(online);
+  await server.markPaid(online.id, "mock", "con-envio", 152.15);
+  const pos = (await db.query("select * from orders where external_id=$1", ["web-" + online.id])).rows[0];
+  assert.equal(Number(pos.total), 117.15);
+  assert.equal(pos.payments[0].amount, 117.15);
+  assert.deepEqual(pos.paid_item_indices, [0, 1]);
+  const cashOrder = await server.getOrderForPayment(s.token);
+  await server.markDelivered(cashOrder.id);
+  await server.markDelivered(online.id);
+  const cashPos = (await db.query("select * from orders where id=$1", [cashOrder.pos_order_id])).rows[0];
+  assert.equal(cashPos.payments[0].amount, 117.15);
+  assert.equal(cashPos.status, "completed");
+  const stats = (await getStats()).periods.find((p) => p.key === "all");
+  assert.equal(stats.webSales, 220);
+  assert.equal(stats.deliveryFees, 70);
+  assert.equal(stats.onlineDeliveryFees, 35);
+  assert.equal(stats.serviceFees, 14.3);
+  pass("Efectivo y pago en línea por debajo de $200. Caja y envío del repartidor cuadran al entregar");
+
+  at("22:29:59.999");
+  const before = await currentStoreStatus();
+  assert(before.acceptingOrders && !before.onlineRequired && before.changesInMs === 1);
+  const cash = await json(await post({ ...large, requestId: uuid() }), 201);
+  assert(!cash.requiresPayment);
+  assert.equal(await count(), 5);
+  at("22:30:00");
+  const after = await currentStoreStatus();
+  assert(after.acceptingOrders && after.onlineRequired);
+  assert.equal((await json(await post({ ...payload, requestId: uuid() }), 409)).code, "ONLINE_REQUIRED");
+  assert.equal((await json(await post({ ...large, requestId: uuid() }), 409)).code, "ONLINE_REQUIRED");
+  assert.equal(await count(), 5);
+  pass("Efectivo para cualquier importe hasta las 22:29:59.999 y pago en línea obligatorio a las 22:30");
+
+  at("23:59:59");
+  const last = await json(await post({ ...payload, requestId: uuid(), paymentMethod: "online" }), 201);
+  const late = await timeOrder(last.token);
+  assert.equal((await currentStoreStatus()).changesInMs, 1000);
+  assert.equal(server.paymentDeadline(late.created_at).getTime(), local("24:00:00"));
+  assert.equal(server.paymentDeadline(new Date(local("20:10:00"))).getTime(), local("20:40:00"));
+  await server.assertPayable(late);
+  at("24:00:00");
+  const closed = await currentStoreStatus();
+  assert(closed.open && !closed.acceptingOrders);
+  assert.equal((await json(await post({ ...payload, paymentMethod: "online", requestId: uuid() }), 409)).code, "CLOSED");
+  await assert.rejects(server.assertPayable(late), { code: "PAYMENT_EXPIRED" });
+  await server.markPaid(late.id, "mock", "tardio", 117.15);
+  assert((await server.getTracking(last.token)).paidWaiting);
+  assert.equal(await count(), 5);
+  assert(!storeStatus(shift, local("20:00:00") + 86400000).acceptingOrders);
+  pass("Medianoche cierra pedidos y pagos con caja abierta. Un pago tardío queda en revisión sin duplicar ni cocinar");
+  at("20:00:00");
+  // Pedido iniciado antes de la publicación. La cotización original ya estaba en la pasarela.
+  const old = await json(await post({ ...large, requestId: uuid(), paymentMethod: "online" }), 201);
+  const oldOrder = await timeOrder(old.token);
+  await db.query("update web_orders set total=subtotal where id=$1", [oldOrder.id]);
+  await server.markPaid(oldOrder.id, "mock", "historico", 225);
+  const historic = await server.getTracking(old.token);
+  assert.equal(historic.total, 225);
+  assert.equal(historic.serviceFee, 0);
+  const historicLines = await db.query("select i.* from order_items i join orders o on o.id=i.order_id where o.external_id=$1", ["web-" + oldOrder.id]);
+  assert.equal(historicLines.rowCount, 1);
+  pass("Un pago iniciado antes del cambio conserva su total y pasa a caja sin cargo retroactivo");
+
   await db.query("update daily_inventory set end_time=now()");
   await json(await post({ ...payload, requestId: uuid() }), 409);
-  assert.equal(await count(), 3);
+  assert.equal(await count(), 6);
+  Date.now = realNow;
   pass("Día cerrado bloquea comanda");
   let pending = await send("6390000012");
   let ck = cookie(pending, sec.CHALLENGE_COOKIE);

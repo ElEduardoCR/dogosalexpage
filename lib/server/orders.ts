@@ -3,9 +3,10 @@ import { notifyLater } from "./notify";
 import { checkDeliveryZone } from "@/lib/zone";
 import type { PoolClient } from "pg";
 import { db, withTx } from "./db";
-import { fetchPosMenu, isDayOpen, isSoldOut, missingStock, storeStatus, type PosMenuRow } from "./menu";
+import { currentStoreStatus, fetchPosMenu, isSoldOut, missingStock, storeStatus, type PosMenuRow } from "./menu";
 import { addressFingerprint, publicCode, randomToken } from "./security";
-import { computeTotals, normalizePhone } from "@/lib/pricing";
+import { computeTotals, normalizePhone, savedServiceFee, SERVICE_FEE_PERCENT } from "@/lib/pricing";
+import { orderHours } from "./order-hours";
 import { POS_CATEGORY_MAP, PRESENTATION } from "@/lib/menu";
 import type {
   CreateOrderInput,
@@ -38,7 +39,8 @@ const LATE_GRACE_MIN = 15;
 const AUTO_PUSH_MAX_HOURS = 3;
 
 export function paymentDeadline(createdAt: Date | string): Date {
-  return new Date(new Date(createdAt).getTime() + PAYMENT_WINDOW_MIN * 60_000);
+  const created = new Date(createdAt).getTime();
+  return new Date(Math.min(created + PAYMENT_WINDOW_MIN * 60_000, orderHours(created).closesAt));
 }
 
 function clean(s: unknown, max: number): string {
@@ -86,8 +88,8 @@ export async function createWebOrder(
   }
   if (input.lines.length > MAX_LINES) throw new OrderError("Demasiados productos en un pedido.");
 
-  const { rows, extras, stock, dayOpen } = await fetchPosMenu();
-  if (!storeStatus(dayOpen).acceptingOrders) {
+  const { rows, extras, stock, openedAt } = await fetchPosMenu();
+  if (!storeStatus(openedAt).acceptingOrders) {
     throw new OrderError("Por ahora estamos cerrados. ¡Te esperamos en nuestro horario!", "CLOSED", 409);
   }
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -134,6 +136,14 @@ export async function createWebOrder(
   }
 
   const totals = computeTotals(subtotal, mode);
+  // Un carrito antiguo o con precios distintos no debe generar un cobro no mostrado.
+  if (input.expectedTotal !== totals.total) {
+    throw new OrderError("El total cambió. Actualiza la página y revisa el importe antes de confirmar.", "PRICE_CHANGED", 409);
+  }
+  if (input.paymentMethod !== "online" && input.paymentMethod !== "cash") {
+    throw new OrderError("Selecciona cómo vas a pagar.", "INVALID_PAYMENT_METHOD");
+  }
+  const online = input.paymentMethod === "online";
 
   let address: string | null = null;
   let addressRefs: string | null = null;
@@ -175,6 +185,15 @@ export async function createWebOrder(
       [phone, name, address, addressRefs, lat, lng],
     );
 
+    // Volver a validar al guardar por si la confirmación cruzó el corte de horario.
+    const status = storeStatus(openedAt);
+    if (!status.acceptingOrders) {
+      throw new OrderError("Cerramos los pedidos en línea a medianoche.", "CLOSED", 409);
+    }
+    if (status.onlineRequired && !online) {
+      throw new OrderError("Desde las 10:30 p. m. solo aceptamos pago en línea. Revisa tu pedido y continúa al pago.", "ONLINE_REQUIRED", 409);
+    }
+
     const ins = await c.query(
       `insert into web_orders (
          public_code, tracking_token, customer_id, customer_name, customer_phone, phone_verified,
@@ -185,20 +204,20 @@ export async function createWebOrder(
       [
         code, token, cust.rows[0].id, name, phone, true,
         mode, JSON.stringify(lines), totals.subtotal, totals.deliveryFee, totals.total,
-        totals.online ? "online" : "cash",
+        online ? "online" : "cash",
         address, addressRefs, lat, lng, notes,
-        totals.online ? "awaiting_payment" : "received",
+        online ? "awaiting_payment" : "received",
         requestId,
       ],
     );
 
-    if (!totals.online) {
+    if (!online) {
       await pushToPos(c, ins.rows[0].id);
     }
     return {
       token,
       code,
-      requiresPayment: totals.online,
+      requiresPayment: online,
       id: ins.rows[0].id as string,
       savedAddress: address ? addressFingerprint(address, addressRefs) : undefined,
     };
@@ -290,7 +309,30 @@ export async function pushToPos(c: PoolClient, webOrderId: string): Promise<bool
   // El envío ($35) NO entra al sistema/caja: es del repartidor. Se guarda en
   // web_orders.delivery_fee y se cuenta en las estadísticas del back office.
   const prep = lines.reduce((t, l) => t + (menuById.get(l.itemId)?.preparation_time ?? 5) * l.qty, 0) + 1;
-  const total = Number(w.subtotal);
+  const serviceFee = savedServiceFee(Number(w.total), Number(w.subtotal), Number(w.delivery_fee));
+  // Caja cobra por unidad. El cargo tiene una línea propia y no lleva receta ni preparación.
+  if (serviceFee > 0) {
+    items.push({
+      position: items.length,
+      menu_item_id: null,
+      menu_item_snapshot: {
+        id: "web-service-fee",
+        name: `Cargos por servicio (${SERVICE_FEE_PERCENT}%)`,
+        category: "servicio",
+        price: serviceFee,
+        available: true,
+        ingredients: [],
+        preparationTime: 0,
+        recipe: [],
+      },
+      quantity: 1,
+      notes: null,
+      extras: [],
+      is_additional: false,
+      item_uid: `${externalId}-service`,
+    });
+  }
+  const total = Math.round((Number(w.total) - Number(w.delivery_fee)) * 100) / 100;
   const paidOnline = w.payment_method === "online" && w.payment_status === "paid";
   const nowIso = new Date().toISOString();
 
@@ -363,7 +405,7 @@ export async function markPaid(
   amount: number,
 ): Promise<{ ok: boolean; reason?: string }> {
   if (!UUID_RE.test(webOrderId)) return { ok: false, reason: "not_found" };
-  const accepting = storeStatus(await isDayOpen()).acceptingOrders;
+  const accepting = (await currentStoreStatus()).acceptingOrders;
 
   // 1) Registrar el pago en su propia transacción: aunque falle el envío al
   //    sistema, el cobro queda guardado y el reintento del webhook lo manda.
@@ -371,7 +413,8 @@ export async function markPaid(
     const { rows } = await c.query(`select * from web_orders where id = $1 for update`, [webOrderId]);
     const w = rows[0];
     if (!w) return { ok: false, reason: "not_found" };
-    if (Math.abs(Number(w.total) - amount) > 0.01) {
+    if (w.payment_method !== "online") return { ok: false, reason: "not_online" };
+    if (!Number.isFinite(amount) || Number(w.total) !== amount) {
       await c.query(
         `insert into web_payment_events (web_order_id, provider, event_type, payload)
          values ($1, $2, 'amount_mismatch', $3::jsonb)`,
@@ -405,8 +448,9 @@ export async function markPaid(
 
     const ageHours = (Date.now() - new Date(w.created_at).getTime()) / 3_600_000;
     let attention: string | null = null;
-    if (!accepting) attention = "Pagó con el día cerrado. Contacta al cliente; cuando abras, toca «Mandar a cocina».";
-    else if (ageHours > AUTO_PUSH_MAX_HOURS) attention = `Pagó ${Math.round(ageHours)} h después de pedir. Confirma con el cliente y toca «Mandar a cocina».`;
+    if (!accepting || Date.now() >= orderHours(new Date(w.created_at).getTime()).closesAt) {
+      attention = "El pago se confirmó fuera del horario de pedidos. Contacta al cliente antes de enviarlo a cocina.";
+    } else if (ageHours > AUTO_PUSH_MAX_HOURS) attention = `Pagó ${Math.round(ageHours)} h después de pedir. Confirma con el cliente y toca «Mandar a cocina».`;
     else if (w.status === "cancelled") {
       // Se canceló mientras pagaba: ya pagó y no hay devoluciones → se prepara.
       await c.query(
@@ -436,7 +480,7 @@ export async function markPaid(
 
 /** El repartidor manda a cocina un pedido pagado que quedó en espera (pago tardío o con el día cerrado). */
 export async function sendToKitchen(id: string): Promise<void> {
-  if (!storeStatus(await isDayOpen()).acceptingOrders) {
+  if (!(await currentStoreStatus()).open) {
     throw new OrderError("Abre el día en el sistema antes de mandarlo a cocina.", "CLOSED", 409);
   }
   const pushed = await withTx(async (c) => {
@@ -455,10 +499,10 @@ export async function assertPayable(w: Record<string, unknown> & { created_at: D
   if (w.payment_method !== "online" || w.payment_status === "paid" || w.status !== "awaiting_payment") {
     throw new OrderError("Este pedido ya no necesita pago.", "INVALID_STATE", 409);
   }
-  if (Date.now() > paymentDeadline(w.created_at).getTime()) {
+  if (Date.now() >= paymentDeadline(w.created_at).getTime()) {
     throw new OrderError("Se terminó el tiempo para pagar este pedido. Haz tu pedido de nuevo.", "PAYMENT_EXPIRED", 409);
   }
-  if (!storeStatus(await isDayOpen()).acceptingOrders) {
+  if (!(await currentStoreStatus()).acceptingOrders) {
     throw new OrderError("Por ahora estamos cerrados. ¡Te esperamos en nuestro horario!", "CLOSED", 409);
   }
 }
@@ -482,7 +526,8 @@ export async function expireUnpaidOrders(): Promise<void> {
   const { rows } = await db().query(
     `update web_orders set status = 'cancelled', cancelled_at = now(), updated_at = now()
       where status = 'awaiting_payment' and payment_status <> 'paid'
-        and created_at < now() - make_interval(mins => $1)
+        and (created_at < now() - make_interval(mins => $1)
+             or (created_at at time zone 'America/Chihuahua')::date < (now() at time zone 'America/Chihuahua')::date)
       returning payment_provider, payment_provider_ref`,
     [PAYMENT_WINDOW_MIN + LATE_GRACE_MIN],
   );
@@ -552,6 +597,7 @@ export async function getTracking(token: string): Promise<TrackingView | null> {
     customerName: w.customer_name,
     items: w.items,
     subtotal: Number(w.subtotal),
+    serviceFee: savedServiceFee(Number(w.total), Number(w.subtotal), Number(w.delivery_fee)),
     deliveryFee: Number(w.delivery_fee),
     total: Number(w.total),
     paymentMethod: w.payment_method,
@@ -589,6 +635,7 @@ export interface BackofficeOrder {
   customerPhone: string;
   items: OrderSnapshotLine[];
   subtotal: number;
+  serviceFee: number;
   deliveryFee: number;
   total: number;
   paymentMethod: "cash" | "online";
@@ -631,6 +678,7 @@ export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
     customerPhone: w.customer_phone,
     items: w.items,
     subtotal: Number(w.subtotal),
+    serviceFee: savedServiceFee(Number(w.total), Number(w.subtotal), Number(w.delivery_fee)),
     deliveryFee: Number(w.delivery_fee),
     total: Number(w.total),
     paymentMethod: w.payment_method,
@@ -694,7 +742,7 @@ export async function markDelivered(id: string): Promise<void> {
         await c.query(`select change_order_status($1, 'completed', now(), null::jsonb)`, [pos.external_id]);
       } else {
         // Cobro en efectivo al entregar → el pedido queda pagado y completado en el sistema.
-        // A caja va sólo el total del sistema (productos); el envío se lo queda el repartidor.
+        // A caja va el total del sistema (productos y servicio). El envío se lo queda el repartidor.
         const itemsRes = await c.query(
           `select position, quantity from order_items where order_id = $1 order by position`,
           [w.pos_order_id],
@@ -704,7 +752,7 @@ export async function markDelivered(id: string): Promise<void> {
           id: `web-cash-${w.id}`,
           units,
           itemIndices: units.map((u) => u.itemIndex),
-          amount: Number(pos.total ?? w.subtotal),
+          amount: Number(pos.total),
           method: "cash",
           timestamp: new Date().toISOString(),
           paidUnits: Object.fromEntries(units.map((u) => [u.itemIndex, u.quantity])),
