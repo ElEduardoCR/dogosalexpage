@@ -186,6 +186,10 @@ async function test() {
   pass("Cambiar entre pago al recibir y en línea exige confirmar el total correspondiente en ambos sentidos");
   await json(await post({ ...payload, expectedTotal: undefined }), 409);
   await json(await post({ ...payload, paymentMethod: "unknown" }), 400);
+  await json(await post({ ...payload, requestedCollectionMethod: "online" }), 400);
+  await json(await post({ ...onlinePickup, requestedCollectionMethod: "card" }), 400);
+  await json(await post({ ...onlinePickup, requestedCollectionMethod: "cash" }), 400);
+  await json(await post({ ...payload, requestedCollectionMethod: "card", expectedTotal: 117.15 }), 409);
   assert.equal(await count(), 0);
   pass("Bloquea métodos desconocidos y totales antiguos o alterados sin crear comandas");
   const results = await Promise.all([post(payload), post(payload)]);
@@ -229,6 +233,7 @@ async function test() {
   await json(await post({ ...ship, lat: 0 }), 422);
   const s = await json(await post(ship), 201);
   const track = await server.getTracking(s.token);
+  assert.equal(track.requestedCollectionMethod, null);
   assert.equal(track.total, 145);
   assert.equal(track.serviceFee, 0);
   assert.equal(track.deliveryFee, 35);
@@ -306,16 +311,23 @@ async function test() {
   at("22:29:59.999");
   const before = await currentStoreStatus();
   assert(before.acceptingOrders && !before.onlineRequired && before.changesInMs === 1);
-  const cash = await json(await post({ ...large, requestId: uuid() }), 201);
+  const cash = await json(await post({ ...large, requestedCollectionMethod: "cash", requestId: uuid() }), 201);
   assert(!cash.requiresPayment);
   assert.equal(await count(), 5);
   const recorded = await server.getOrderForPayment(cash.token);
+  const pickup = (await db.query("select waiter_name from orders where id=$1", [recorded.pos_order_id])).rows[0];
+  assert.match(pickup.waiter_name, /Recoger/);
+  assert.match(pickup.waiter_name, /Efectivo/i);
   await db.query(`update orders set payments='[{"method":"card","amount":25,"cardAmount":25}]' where id=$1`, [recorded.pos_order_id]);
   await assert.rejects(server.markDelivered(recorded.id, "cash"), { code: "PARTIAL_PAYMENT" });
   const pendingCollection = (await server.listBackofficeOrders()).find((o) => o.id === recorded.id);
   assert(pendingCollection.partialPayment);
   await db.query(`update orders set status='completed', payment_method='card', payments='[{"method":"card","amount":225,"cardAmount":225}]' where id=$1`, [recorded.pos_order_id]);
   assert.equal((await server.getTracking(cash.token)).paymentStatus, "paid");
+  const completedByWaiter = await server.getOrderForPayment(cash.token);
+  assert.equal(completedByWaiter.collected_method, "card");
+  assert.equal(completedByWaiter.payment_status, "paid");
+  await server.markDelivered(recorded.id);
   await server.markDelivered(recorded.id, "cash");
   const finalPos = (await db.query("select payments from orders where id=$1", [recorded.pos_order_id])).rows[0];
   assert.deepEqual(finalPos.payments, [{ method: "card", amount: 225, cardAmount: 225 }]);
@@ -325,8 +337,12 @@ async function test() {
   assert(after.acceptingOrders && after.onlineRequired);
   assert.equal((await json(await post({ ...payload, requestId: uuid() }), 409)).code, "ONLINE_REQUIRED");
   assert.equal((await json(await post({ ...large, requestId: uuid() }), 409)).code, "ONLINE_REQUIRED");
+  for (const requestedCollectionMethod of ["cash", "card"]) {
+    const blocked = await post({ ...ship, requestedCollectionMethod, requestId: uuid() });
+    assert.equal((await json(blocked, 409)).code, "ONLINE_REQUIRED");
+  }
   assert.equal(await count(), 5);
-  pass("Efectivo para cualquier importe hasta las 22:29:59.999 y pago en línea obligatorio a las 22:30");
+  pass("Efectivo y terminal sin límite de importe antes de las 22:30. Desde esa hora solo pago en línea");
 
   at("23:59:59");
   const last = await json(await post({ ...onlinePickup, requestId: uuid() }), 201);
@@ -358,9 +374,55 @@ async function test() {
   assert.equal(historicLines.rowCount, 1);
   pass("Un pago iniciado antes del cambio conserva su total y pasa a caja sin cargo retroactivo");
 
+  // El cliente pide cómo pagar. La venta se liquida solo con el método confirmado al entregar.
+  assert.equal(await count(), 6);
+  for (const [requested, actual] of [["card", "card"], ["cash", "cash"], ["card", "cash"], ["cash", "card"]]) {
+    const body = { ...ship, requestedCollectionMethod: requested, requestId: uuid() };
+    const created = await json(await post(body), 201);
+    assert(!created.requiresPayment);
+    assert.equal((await json(await post(body), 200)).token, created.token);
+    const web = await server.getOrderForPayment(created.token);
+    const posForOrder = async () => (await db.query("select * from orders where id=$1", [web.pos_order_id])).rows[0];
+    const boardForOrder = async () => (await server.listBackofficeOrders()).find((o) => o.id === web.id);
+    const pending = await posForOrder();
+    assert.match(pending.waiter_name, /Domicilio/);
+    assert.match(pending.waiter_name, requested === "card" ? /Terminal/i : /Efectivo/i);
+    assert.equal(Number(pending.total), 110);
+    assert.deepEqual(pending.payments, []);
+    assert.equal(web.requested_collection_method, requested);
+    assert.equal(web.collected_method, null);
+    assert.equal((await boardForOrder()).requestedCollectionMethod, requested);
+    const tracking = await server.getTracking(created.token);
+    assert.equal(tracking.requestedCollectionMethod, requested);
+    assert.equal(tracking.paymentStatus, "pending");
+    assert.equal(tracking.serviceFee, 0);
+    assert.equal(tracking.deliveryFee, 35);
+    assert.equal(tracking.total, 145);
+    await server.startRoute(web.id);
+    await assert.rejects(server.markDelivered(web.id), { code: "COLLECTION_REQUIRED" });
+    assert.deepEqual((await posForOrder()).payments, []);
+    await server.markDelivered(web.id, actual);
+    await server.markDelivered(web.id, actual === "cash" ? "card" : "cash");
+    const paid = await posForOrder();
+    assert.equal(paid.status, "completed");
+    assert.equal(paid.payments.length, 1);
+    assert.equal(paid.payments[0].method, actual);
+    assert.equal(paid.payments[0].amount, 110);
+    const savedOrder = await server.getOrderForPayment(created.token);
+    assert.equal(savedOrder.requested_collection_method, requested);
+    assert.equal(savedOrder.collected_method, actual);
+    assert.equal((await boardForOrder()).posMethod, actual);
+    const delivered = await server.getTracking(created.token);
+    assert.equal(delivered.posMethod, actual);
+    assert.equal(delivered.paymentStatus, "paid");
+    assert.equal(delivered.total, 145);
+  }
+  assert.equal(await count(), 10);
+  pass("Contraentrega conserva la elección del cliente y registra una sola vez el cobro real en efectivo o terminal, sin envío ni servicio en caja");
+
   await db.query("update daily_inventory set end_time=now()");
   await json(await post({ ...payload, requestId: uuid() }), 409);
-  assert.equal(await count(), 6);
+  assert.equal(await count(), 10);
   Date.now = realNow;
   pass("Día cerrado bloquea comanda");
   let pending = await send("6390000012");

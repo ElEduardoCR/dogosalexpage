@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2, ShoppingBag, X, ArrowRight, Bike, Store } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
-import { computeTotals, FREE_DELIVERY_THRESHOLD, SERVICE_FEE_PERCENT, type Fulfillment, type PaymentMethod } from "@/lib/pricing";
+import { computeTotals, FREE_DELIVERY_THRESHOLD, SERVICE_FEE_PERCENT, type Fulfillment, type CheckoutMethod } from "@/lib/pricing";
 import { CheckoutForm } from "./checkout-form";
 import { ServiceFeeRow } from "./service-fee-row";
 import { useMenu } from "./menu-provider";
@@ -30,10 +30,10 @@ export function CartDrawer() {
 
   const [step, setStep] = useState<"cart" | "checkout">("cart");
   const [submitting, setSubmitting] = useState(false);
-  const [preferredPayment, setPreferredPayment] = useState<PaymentMethod>("cash");
+  const [preferredPayment, setPreferredPayment] = useState<CheckoutMethod>("cash");
   const paymentMethod = status.onlineRequired ? "online" : preferredPayment;
   const effectiveMode: Fulfillment = mode ?? "pickup";
-  const totals = computeTotals(subtotal, effectiveMode, paymentMethod);
+  const totals = computeTotals(subtotal, effectiveMode, paymentMethod === "online" ? "online" : "cash");
   // Conserva el identificador al salir y volver al mismo carrito tras un error de red.
   const requestId = useRef<string | null>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
@@ -252,8 +252,8 @@ export function CartDrawer() {
                     : status.onlineRequired
                       ? "Confirma tu celular por SMS y paga en línea antes de medianoche."
                       : paymentMethod === "online"
-                        ? "Total con pago en línea. Antes de las 10:30 p. m. también puedes pagar al recibir sin cargo por servicio."
-                        : `Total al pagar en efectivo o con terminal. El pago en línea suma ${SERVICE_FEE_PERCENT}% sobre los productos. Desde las 10:30 p. m. solo pago en línea.`}
+                        ? `Total con pago en línea. Antes de las 10:30 p. m. también puedes pagar ${effectiveMode === "delivery" ? "al recibir" : "al recoger"} sin cargo por servicio.`
+                        : `Efectivo o terminal ${effectiveMode === "delivery" ? "al recibir" : "al recoger"}, sin cargo por servicio. El pago en línea suma ${SERVICE_FEE_PERCENT}% sobre los productos. Desde las 10:30 p. m. solo pago en línea.`}
                 </p>
                 <motion.button
                   type="button"

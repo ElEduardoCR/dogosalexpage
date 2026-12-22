@@ -1,5 +1,6 @@
 "use client";
 
+import { collectionLabel } from "@/lib/pricing";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { motion } from "motion/react";
@@ -206,7 +207,9 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
           <div className="pt-1 text-ink-600">
             {order.paymentMethod === "online"
               ? order.paymentStatus === "paid" ? "✅ Pagado en línea" : "Pago en línea pendiente"
-              : order.paymentStatus === "paid" ? "✅ Pagado" : `Pagas en efectivo o con terminal ${order.fulfillment === "delivery" ? "al recibir" : "al recoger"}`}
+              : order.paymentStatus === "paid"
+                ? order.posMethod === "card" ? "✅ Pagado con terminal" : order.posMethod === "cash" ? "✅ Pagado en efectivo" : "✅ Pagado"
+                : `Pagas ${collectionLabel(order.requestedCollectionMethod)} ${order.fulfillment === "delivery" ? "al recibir" : "al recoger"}`}
           </div>
         </div>
         {order.addressText && (

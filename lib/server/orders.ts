@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { db, withTx } from "./db";
 import { currentStoreStatus, fetchPosMenu, isSoldOut, missingStock, storeStatus, type PosMenuRow } from "./menu";
 import { addressFingerprint, publicCode, randomToken } from "./security";
-import { computeTotals, normalizePhone, savedServiceFee, SERVICE_FEE_PERCENT } from "@/lib/pricing";
+import { computeTotals, normalizePhone, savedServiceFee, SERVICE_FEE_PERCENT, type CollectionMethod } from "@/lib/pricing";
 import { orderHours } from "./order-hours";
 import { POS_CATEGORY_MAP, PRESENTATION } from "@/lib/menu";
 import type {
@@ -138,6 +138,10 @@ export async function createWebOrder(
   if (input.paymentMethod !== "online" && input.paymentMethod !== "cash") {
     throw new OrderError("Selecciona cómo vas a pagar.", "INVALID_PAYMENT_METHOD");
   }
+  const requested = input.requestedCollectionMethod;
+  if (requested !== undefined && (input.paymentMethod === "online" || (requested !== "cash" && requested !== "card"))) {
+    throw new OrderError("Elige efectivo o terminal solo para pagar al recibir.", "INVALID_COLLECTION_METHOD");
+  }
   const totals = computeTotals(subtotal, mode, input.paymentMethod);
   // Un carrito antiguo o con precios distintos no debe generar un cobro no mostrado.
   if (input.expectedTotal !== totals.total) {
@@ -198,8 +202,8 @@ export async function createWebOrder(
       `insert into web_orders (
          public_code, tracking_token, customer_id, customer_name, customer_phone, phone_verified,
          fulfillment, items, subtotal, delivery_fee, total,
-         payment_method, payment_status, address_text, address_refs, lat, lng, notes, status, client_request_id)
-       values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,'pending',$13,$14,$15,$16,$17,$18,$19)
+         payment_method, payment_status, address_text, address_refs, lat, lng, notes, status, client_request_id, requested_collection_method)
+       values ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,'pending',$13,$14,$15,$16,$17,$18,$19,$20)
        returning id`,
       [
         code, token, cust.rows[0].id, name, phone, true,
@@ -207,7 +211,7 @@ export async function createWebOrder(
         online ? "online" : "cash",
         address, addressRefs, lat, lng, notes,
         online ? "awaiting_payment" : "received",
-        requestId,
+        requestId, requested ?? null,
       ],
     );
 
@@ -336,9 +340,12 @@ export async function pushToPos(c: PoolClient, webOrderId: string): Promise<bool
   const paidOnline = w.payment_method === "online" && w.payment_status === "paid";
   const nowIso = new Date().toISOString();
 
+  const channel = w.fulfillment === "delivery" ? "🌐 Web · Domicilio" : "🌐 Web · Recoger";
+  const requested = w.requested_collection_method;
+  const collectionHint = requested === "card" ? " · Terminal" : requested === "cash" ? " · Efectivo" : "";
   const order: Record<string, unknown> = {
     customer_name: `${w.customer_name} · ${w.public_code}`,
-    waiter_name: w.fulfillment === "delivery" ? "🌐 Web · Domicilio" : "🌐 Web · Recoger",
+    waiter_name: channel + collectionHint,
     total,
     status: "pending",
     total_preparation_time: prep,
@@ -588,7 +595,7 @@ export async function getTracking(token: string): Promise<TrackingView | null> {
   if (!token || token.length > 64) return null;
   await expireUnpaidOrders();
   const { rows } = await db().query(
-    `select w.*, o.status as pos_status, o.order_number as live_number
+    `select w.*, o.status as pos_status, o.order_number as live_number, o.payment_method as pos_method
        from web_orders w left join orders o on o.id = w.pos_order_id
       where w.tracking_token = $1`,
     [token],
@@ -607,7 +614,9 @@ export async function getTracking(token: string): Promise<TrackingView | null> {
     deliveryFee: Number(w.delivery_fee),
     total: Number(w.total),
     paymentMethod: w.payment_method,
+    requestedCollectionMethod: w.requested_collection_method,
     paymentStatus: effectivePaymentStatus(w),
+    posMethod: w.pos_method ?? w.collected_method,
     posOrderNumber: w.live_number ?? w.pos_order_number ?? null,
     addressText: w.address_text,
     createdAt: new Date(w.created_at).toISOString(),
@@ -636,6 +645,7 @@ export interface BackofficeOrder {
   status: WebOrderStatus;
   posStatus: string | null;
   posMethod: string | null;
+  requestedCollectionMethod: CollectionMethod | null;
   partialPayment: boolean;
   posOrderNumber: number | null;
   fulfillment: "pickup" | "delivery";
@@ -681,7 +691,7 @@ export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
     code: w.public_code,
     status: effectiveStatus(w.status, w.pos_status, w.fulfillment),
     posStatus: w.pos_status,
-    posMethod: w.pos_method,
+    posMethod: w.pos_method ?? w.collected_method,
     partialPayment: w.payment_method === "cash" && w.pos_status !== "completed" && hasPayments(w.pos_payments),
     posOrderNumber: w.live_number ?? w.pos_order_number ?? null,
     fulfillment: w.fulfillment,
@@ -693,6 +703,7 @@ export async function listBackofficeOrders(): Promise<BackofficeOrder[]> {
     deliveryFee: Number(w.delivery_fee),
     total: Number(w.total),
     paymentMethod: w.payment_method,
+    requestedCollectionMethod: w.requested_collection_method,
     paymentStatus: effectivePaymentStatus(w),
     paymentProvider: w.payment_provider,
     addressText: w.address_text,
@@ -735,7 +746,7 @@ function hasPayments(payments: unknown) {
 }
 
 /** Registra un cobro ya realizado al recibir. Nunca inicia una operación en la terminal. */
-export async function markDelivered(id: string, collectionMethod: "cash" | "card" = "cash"): Promise<void> {
+export async function markDelivered(id: string, collectionMethod?: CollectionMethod): Promise<void> {
   await withTx(async (c) => {
     const { rows } = await c.query(`select * from web_orders where id = $1 for update`, [id]);
     const w = rows[0];
@@ -746,9 +757,17 @@ export async function markDelivered(id: string, collectionMethod: "cash" | "card
     // Leer el pedido del sistema DESPUÉS del candado (estado actual, no uno viejo).
     // Si el sistema ya lo borró (cierre del día), sólo se marca entregado aquí.
     const posRes = w.pos_order_id
-      ? await c.query(`select status, external_id, total::float8 as total, payments from orders where id = $1 for update`, [w.pos_order_id])
+      ? await c.query(`select status, external_id, total::float8 as total, payment_method, payments from orders where id = $1 for update`, [w.pos_order_id])
       : { rows: [] };
     const pos = posRes.rows[0];
+    let collected = w.collected_method;
+    if (w.payment_method === "cash" && pos?.status === "completed" && ["cash", "card", "mixed"].includes(pos.payment_method)) {
+      collected = pos.payment_method;
+    }
+    if (w.payment_method === "cash" && w.payment_status !== "paid" && w.requested_collection_method &&
+        pos?.status !== "completed" && !collectionMethod) {
+      throw new OrderError("Selecciona cómo se cobró el pedido.", "COLLECTION_REQUIRED", 409);
+    }
     if (pos?.external_id && pos.status !== "completed") {
       if (pos.status === "pending") {
         await c.query(`select change_order_status($1, 'ready', now(), null::jsonb)`, [pos.external_id]);
@@ -765,13 +784,15 @@ export async function markDelivered(id: string, collectionMethod: "cash" | "card
           [w.pos_order_id],
         );
         const units = itemsRes.rows.map((r, idx) => ({ itemIndex: idx, quantity: r.quantity }));
+        // Clientes antiguos que solo tenían el botón de efectivo.
+        collected = collectionMethod ?? "cash";
         const payment = {
-          id: `web-${collectionMethod}-${w.id}`,
+          id: `web-${collected}-${w.id}`,
           units,
           itemIndices: units.map((u) => u.itemIndex),
           amount: Number(pos.total),
-          method: collectionMethod,
-          ...(collectionMethod === "card" ? { cardAmount: Number(pos.total) } : {}),
+          method: collected,
+          ...(collected === "card" ? { cardAmount: Number(pos.total) } : {}),
           timestamp: new Date().toISOString(),
           paidUnits: Object.fromEntries(units.map((u) => [u.itemIndex, u.quantity])),
           paidItemIndices: units.map((u) => u.itemIndex),
@@ -781,10 +802,11 @@ export async function markDelivered(id: string, collectionMethod: "cash" | "card
     }
     await c.query(
       `update web_orders set status = 'delivered', delivered_at = coalesce(delivered_at, now()),
+              collected_method = coalesce(collected_method, $2),
               payment_status = case when payment_status = 'pending' then 'paid' else payment_status end,
               paid_at = coalesce(paid_at, now()), updated_at = now()
         where id = $1`,
-      [id],
+      [id, collected ?? null],
     );
   });
 }

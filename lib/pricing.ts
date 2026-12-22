@@ -7,6 +7,12 @@ export type Fulfillment = "pickup" | "delivery";
 
 /** "cash" en la base indica pago al recibir, en efectivo o con terminal física. */
 export type PaymentMethod = "cash" | "online";
+export type CollectionMethod = "cash" | "card";
+export type CheckoutMethod = CollectionMethod | "online";
+
+export function collectionLabel(method: CollectionMethod | null): string {
+  return method === "card" ? "con terminal" : method === "cash" ? "en efectivo" : "en efectivo o con terminal";
+}
 
 export const SERVICE_FEE_PERCENT = 6.5;
 const SERVICE_BASIS_POINTS = SERVICE_FEE_PERCENT * 100;

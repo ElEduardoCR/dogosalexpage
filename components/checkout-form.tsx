@@ -5,7 +5,7 @@ import { motion } from "motion/react";
 import { ArrowLeft, Loader2, Send, CreditCard, Banknote } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
-import { computeTotals, SERVICE_FEE_PERCENT, type PaymentMethod } from "@/lib/pricing";
+import { computeTotals, SERVICE_FEE_PERCENT, type CheckoutMethod } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { LocationPicker, type LatLng } from "./location-picker";
 import { checkDeliveryZone, DELIVERY_MAX_KM } from "@/lib/zone";
@@ -25,14 +25,16 @@ export function CheckoutForm({
   onPlaced: (token: string, code: string) => void;
   onSubmitting: (active: boolean) => void;
   requestId: React.RefObject<string | null>;
-  paymentMethod: PaymentMethod;
-  onPaymentChange: (method: PaymentMethod) => void;
+  paymentMethod: CheckoutMethod;
+  onPaymentChange: (method: CheckoutMethod) => void;
 }) {
   const lines = useCart((s) => s.lines);
   const mode = useCart((s) => s.mode) ?? "pickup";
   const subtotal = useCart((s) => s.subtotal());
   const { status } = useMenu();
-  const totals = computeTotals(subtotal, mode, paymentMethod);
+  const paymentChannel = paymentMethod === "online" ? "online" : "cash";
+  const totals = computeTotals(subtotal, mode, paymentChannel);
+  const when = mode === "delivery" ? "al recibir" : "al recoger";
 
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
   const [verificationKey, setVerificationKey] = useState(0);
@@ -105,7 +107,8 @@ export function CheckoutForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode,
-          paymentMethod,
+          paymentMethod: paymentChannel,
+          requestedCollectionMethod: paymentMethod === "online" ? undefined : paymentMethod,
           expectedTotal: totals.total,
           name,
           phone: verifiedPhone,
@@ -253,12 +256,12 @@ export function CheckoutForm({
         <fieldset disabled={busy} className="min-w-0">
           <legend className="text-xs font-bold uppercase tracking-wider text-ink-700">Forma de pago</legend>
           {!status.onlineRequired && (
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              {(["cash", "online"] as const).map((method) => (
+            <div className="mt-2 grid gap-2">
+              {(["cash", "card", "online"] as const).map((method) => (
                 <label
                   key={method}
                   className={cn(
-                    "flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 px-2 py-3 text-sm font-semibold has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-600 has-[:focus-visible]:ring-offset-2",
+                    "flex min-h-12 cursor-pointer items-center gap-3 rounded-2xl border-2 px-3 py-3 text-sm font-semibold has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand-600 has-[:focus-visible]:ring-offset-2",
                     paymentMethod === method ? "border-brand-500 bg-brand-50 text-brand-800" : "border-ink-200 bg-white text-ink-700",
                   )}
                 >
@@ -271,13 +274,18 @@ export function CheckoutForm({
                       onPaymentChange(method);
                       setError(null);
                     }}
-                    className="h-4 w-4 accent-brand-600"
+                    className="h-4 w-4 shrink-0 accent-brand-600"
                   />
-                  <span>
-                    {method === "cash" ? "Al recibir" : "En línea"}
-                    <span className="mt-0.5 block text-xs font-normal">
-                      {method === "cash" ? "Efectivo o terminal" : `+${SERVICE_FEE_PERCENT}% de servicio`}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                      <span>{method === "online" ? "En línea" : `${method === "cash" ? "Efectivo" : "Terminal"} ${when}`}</span>
+                      <span className="text-xs font-medium">
+                        {method === "online" ? `+${SERVICE_FEE_PERCENT}% de servicio` : "$0 de servicio"}
+                      </span>
                     </span>
+                    {method === "online" && (
+                      <span className="mt-0.5 block text-xs font-normal">Apple Pay, Google Pay o Mercado Pago</span>
+                    )}
                   </span>
                 </label>
               ))}
@@ -292,7 +300,7 @@ export function CheckoutForm({
           >
             {status.onlineRequired
               ? "Desde las 10:30 p. m. el pago en línea es obligatorio. Cerramos los pedidos a medianoche."
-              : "Si confirmas antes de las 10:30 p. m., puedes pagar al recibir. A partir de esa hora solo aceptamos pago en línea."}
+              : `Si confirmas antes de las 10:30 p. m., puedes pagar ${when}. A partir de esa hora solo aceptamos pago en línea.`}
           </p>
         </fieldset>
       )}
@@ -308,7 +316,7 @@ export function CheckoutForm({
           <span aria-live="polite" aria-atomic="true" className="font-display text-2xl text-brand-500">{formatMXN(totals.total)}</span>
         </div>
         {status.acceptingOrders && (
-          <div className="mt-3 flex items-start gap-2 text-xs text-ink-600">
+          <div className="mt-3 flex items-start gap-2 text-xs text-ink-600" aria-live="polite">
             {paymentMethod === "online" ? (
               <>
                 <CreditCard aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
@@ -316,8 +324,14 @@ export function CheckoutForm({
               </>
             ) : (
               <>
-                <Banknote aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
-                Paga en efectivo o con terminal {mode === "delivery" ? "al recibir" : "al recoger"}, sin cargo por servicio. Al confirmar, tu pedido pasa a cocina.
+                {paymentMethod === "card"
+                  ? <CreditCard aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
+                  : <Banknote aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />}
+                <span>
+                  Paga {paymentMethod === "card" ? "con terminal" : "en efectivo"} {when}, sin cargo por servicio.
+                  {paymentMethod === "card" && mode === "delivery" && " Le avisaremos al repartidor que lleve la terminal."}
+                  {" "}Al confirmar, tu pedido pasa a cocina.
+                </span>
               </>
             )}
           </div>
