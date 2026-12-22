@@ -1,4 +1,4 @@
-import type { Fulfillment } from "./pricing";
+import type { Fulfillment, PaymentMethod } from "./pricing";
 
 export type WebOrderStatus =
   | "awaiting_payment"
@@ -18,7 +18,7 @@ export interface OrderLineInput {
 
 export interface CreateOrderInput {
   mode: Fulfillment;
-  paymentMethod: "cash" | "online";
+  paymentMethod: PaymentMethod;
   expectedTotal: number;
   name: string;
   phone: string;
@@ -52,7 +52,7 @@ export interface TrackingView {
   serviceFee: number;
   deliveryFee: number;
   total: number;
-  paymentMethod: "cash" | "online";
+  paymentMethod: PaymentMethod;
   paymentStatus: "pending" | "paid" | "failed" | "refunded" | "not_required";
   posOrderNumber: number | null;
   addressText: string | null;

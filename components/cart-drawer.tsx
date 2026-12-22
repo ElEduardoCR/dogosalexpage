@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2, ShoppingBag, X, ArrowRight, Bike, Store } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
-import { computeTotals, FREE_DELIVERY_THRESHOLD, type Fulfillment } from "@/lib/pricing";
+import { computeTotals, FREE_DELIVERY_THRESHOLD, SERVICE_FEE_PERCENT, type Fulfillment, type PaymentMethod } from "@/lib/pricing";
 import { CheckoutForm } from "./checkout-form";
 import { ServiceFeeRow } from "./service-fee-row";
 import { useMenu } from "./menu-provider";
@@ -30,10 +30,10 @@ export function CartDrawer() {
 
   const [step, setStep] = useState<"cart" | "checkout">("cart");
   const [submitting, setSubmitting] = useState(false);
-  const [preferredPayment, setPreferredPayment] = useState<"cash" | "online">("cash");
+  const [preferredPayment, setPreferredPayment] = useState<PaymentMethod>("cash");
   const paymentMethod = status.onlineRequired ? "online" : preferredPayment;
   const effectiveMode: Fulfillment = mode ?? "pickup";
-  const totals = computeTotals(subtotal, effectiveMode);
+  const totals = computeTotals(subtotal, effectiveMode, paymentMethod);
   // Conserva el identificador al salir y volver al mismo carrito tras un error de red.
   const requestId = useRef<string | null>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
@@ -230,7 +230,7 @@ export function CartDrawer() {
                   <span className="text-ink-500">Subtotal</span>
                   <span className="font-semibold text-ink-700">{formatMXN(totals.subtotal)}</span>
                 </div>
-                <ServiceFeeRow amount={totals.serviceFee} />
+                {totals.serviceFee > 0 && <ServiceFeeRow amount={totals.serviceFee} />}
                 {effectiveMode === "delivery" && (
                   <div className="mt-1 flex items-center justify-between text-sm">
                     <span className="text-ink-500">Envío</span>
@@ -251,7 +251,9 @@ export function CartDrawer() {
                     ? "Los pedidos en línea cierran a medianoche."
                     : status.onlineRequired
                       ? "Confirma tu celular por SMS y paga en línea antes de medianoche."
-                      : "Confirma tu celular por SMS. Aceptamos efectivo y pago en línea. Desde las 10:30 p. m. solo pago en línea."}
+                      : paymentMethod === "online"
+                        ? "Total con pago en línea. Antes de las 10:30 p. m. también puedes pagar al recibir sin cargo por servicio."
+                        : `Total al pagar en efectivo o con terminal. El pago en línea suma ${SERVICE_FEE_PERCENT}% sobre los productos. Desde las 10:30 p. m. solo pago en línea.`}
                 </p>
                 <motion.button
                   type="button"

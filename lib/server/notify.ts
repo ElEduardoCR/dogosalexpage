@@ -18,8 +18,10 @@ export async function notifyCustomer(webOrderId: string, kind: Kind): Promise<vo
   try {
     const { rows } = await db().query(
       `select w.public_code, w.fulfillment, w.total::float8 as total, w.payment_status, w.tracking_token,
-              c.wa_id, c.wa_last_inbound_at > now() - interval '23 hours' as in_window
+              c.wa_id, c.wa_last_inbound_at > now() - interval '23 hours' as in_window,
+              o.status = 'completed' or jsonb_array_length(o.payments) > 0 as collected_in_pos
          from web_orders w join web_customers c on c.id = w.customer_id
+         left join orders o on o.id = w.pos_order_id
         where w.id = $1`,
       [webOrderId],
     );
@@ -32,10 +34,10 @@ export async function notifyCustomer(webOrderId: string, kind: Kind): Promise<vo
       kind === "received"
         ? `🌭 Recibimos tu pedido ${r.public_code}.` +
           (r.fulfillment === "delivery"
-            ? cash ? ` Paga ${formatMXN(r.total)} en efectivo al recibirlo.` : " Ya está pagado."
+            ? cash ? ` Paga ${formatMXN(r.total)} en efectivo o con terminal al recibirlo.` : " Ya está pagado."
             : cash ? ` Paga ${formatMXN(r.total)} al recogerlo.` : " Ya está pagado.") +
           (link ? ` Síguelo aquí:${link}` : "")
-        : `🛵 Tu pedido ${r.public_code} va en camino.${cash ? ` Ten listo ${formatMXN(r.total)} en efectivo.` : ""}`;
+        : `🛵 Tu pedido ${r.public_code} va en camino.${cash && !r.collected_in_pos ? ` Paga ${formatMXN(r.total)} en efectivo o con terminal al recibirlo.` : ""}`;
     await sendText({ waId: r.wa_id }, text, { automatic: true });
   } catch (e) {
     console.error("notifyCustomer", e);

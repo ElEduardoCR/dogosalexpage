@@ -5,15 +5,13 @@ import { motion } from "motion/react";
 import { ArrowLeft, Loader2, Send, CreditCard, Banknote } from "lucide-react";
 import { useCart } from "@/lib/store";
 import { formatMXN } from "@/lib/menu";
-import { computeTotals } from "@/lib/pricing";
+import { computeTotals, SERVICE_FEE_PERCENT, type PaymentMethod } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
 import { LocationPicker, type LatLng } from "./location-picker";
 import { checkDeliveryZone, DELIVERY_MAX_KM } from "@/lib/zone";
 import { useMenu } from "./menu-provider";
 import { SmsVerification, type KnownCustomer } from "./sms-verification";
 import { ServiceFeeRow } from "./service-fee-row";
-
-type PaymentMethod = "cash" | "online";
 
 export function CheckoutForm({
   onBack,
@@ -34,7 +32,7 @@ export function CheckoutForm({
   const mode = useCart((s) => s.mode) ?? "pickup";
   const subtotal = useCart((s) => s.subtotal());
   const { status } = useMenu();
-  const totals = computeTotals(subtotal, mode);
+  const totals = computeTotals(subtotal, mode, paymentMethod);
 
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
   const [verificationKey, setVerificationKey] = useState(0);
@@ -275,7 +273,12 @@ export function CheckoutForm({
                     }}
                     className="h-4 w-4 accent-brand-600"
                   />
-                  {method === "cash" ? "Efectivo" : "En línea"}
+                  <span>
+                    {method === "cash" ? "Al recibir" : "En línea"}
+                    <span className="mt-0.5 block text-xs font-normal">
+                      {method === "cash" ? "Efectivo o terminal" : `+${SERVICE_FEE_PERCENT}% de servicio`}
+                    </span>
+                  </span>
                 </label>
               ))}
             </div>
@@ -289,20 +292,20 @@ export function CheckoutForm({
           >
             {status.onlineRequired
               ? "Desde las 10:30 p. m. el pago en línea es obligatorio. Cerramos los pedidos a medianoche."
-              : "Puedes pagar en efectivo si confirmas antes de las 10:30 p. m. Los pedidos cierran a medianoche."}
+              : "Si confirmas antes de las 10:30 p. m., puedes pagar al recibir. A partir de esa hora solo aceptamos pago en línea."}
           </p>
         </fieldset>
       )}
 
       <div className="rounded-2xl border border-dashed border-brand-300 bg-brand-50/50 p-4 text-sm">
         <Row label="Subtotal" value={formatMXN(totals.subtotal)} />
-        <ServiceFeeRow amount={totals.serviceFee} />
+        {totals.serviceFee > 0 && <ServiceFeeRow amount={totals.serviceFee} />}
         {mode === "delivery" && (
           <Row label="Envío" value={totals.deliveryFee ? formatMXN(totals.deliveryFee) : "¡Gratis!"} />
         )}
         <div className="mt-2 flex items-end justify-between border-t border-dashed border-brand-200 pt-2">
           <span className="font-display text-xl text-ink-900">Total</span>
-          <span className="font-display text-2xl text-brand-500">{formatMXN(totals.total)}</span>
+          <span aria-live="polite" aria-atomic="true" className="font-display text-2xl text-brand-500">{formatMXN(totals.total)}</span>
         </div>
         {status.acceptingOrders && (
           <div className="mt-3 flex items-start gap-2 text-xs text-ink-600">
@@ -314,7 +317,7 @@ export function CheckoutForm({
             ) : (
               <>
                 <Banknote aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" />
-                Cuando confirmes, tu pedido pasará directo a cocina. Pagas en efectivo {mode === "delivery" ? "al recibir" : "al recoger"}.
+                Paga en efectivo o con terminal {mode === "delivery" ? "al recibir" : "al recoger"}, sin cargo por servicio. Al confirmar, tu pedido pasa a cocina.
               </>
             )}
           </div>

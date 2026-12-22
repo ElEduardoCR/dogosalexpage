@@ -206,7 +206,7 @@ export function OrderTracker({ initial }: { initial: TrackingView }) {
           <div className="pt-1 text-ink-600">
             {order.paymentMethod === "online"
               ? order.paymentStatus === "paid" ? "✅ Pagado en línea" : "Pago en línea pendiente"
-              : order.paymentStatus === "paid" ? "✅ Pagado" : `💵 Pagas en efectivo ${order.fulfillment === "delivery" ? "al recibir" : "al recoger"}`}
+              : order.paymentStatus === "paid" ? "✅ Pagado" : `Pagas en efectivo o con terminal ${order.fulfillment === "delivery" ? "al recibir" : "al recoger"}`}
           </div>
         </div>
         {order.addressText && (

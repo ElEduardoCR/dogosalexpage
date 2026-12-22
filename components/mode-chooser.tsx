@@ -96,12 +96,12 @@ export function ModeChooser() {
             </div>
 
             <p className="mx-6 mb-5 text-center text-sm leading-relaxed text-ink-600">
-              En ambos casos se aplica un cargo por servicio del {SERVICE_FEE_PERCENT}% sobre los productos.
+              Solo los pagos en línea tienen un cargo por servicio del {SERVICE_FEE_PERCENT}% sobre los productos.
               {status.acceptingOrders && (
                 <span className="mt-1 block font-semibold">
                   {status.onlineRequired
                     ? "Solo pago en línea hasta medianoche."
-                    : "Desde las 10:30 p. m. solo pago en línea. Pedidos hasta medianoche."}
+                    : "Antes de las 10:30 p. m. también puedes pagar en efectivo o con terminal sin cargo por servicio."}
                 </span>
               )}
             </p>

@@ -10,14 +10,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!isAdmin(req)) return fail("No autorizado.", 401, "UNAUTHORIZED");
   const { id } = await params;
   if (!UUID.test(id)) return fail("Pedido inválido.", 400);
-  const body = await readJson<{ action?: string }>(req);
+  const body = await readJson<{ action?: string; collectionMethod?: string }>(req);
   try {
     switch (body?.action) {
       case "start_route":
         await startRoute(id);
         break;
       case "delivered":
-        await markDelivered(id);
+        if (body.collectionMethod !== undefined && body.collectionMethod !== "cash" && body.collectionMethod !== "card") {
+          return fail("Método de cobro inválido.", 400);
+        }
+        await markDelivered(id, body.collectionMethod);
         break;
       case "cancel":
         await cancelUnpaid(id);

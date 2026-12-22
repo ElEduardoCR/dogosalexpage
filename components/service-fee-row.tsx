@@ -32,7 +32,7 @@ export function ServiceFeeRow({ amount }: { amount: number }) {
                   funcionamiento, cubrir los costos de operación y procesamiento de pagos en línea, y seguir mejorando tu
                   experiencia al ordenar.
                 </p>
-                <p>Se calcula sobre el subtotal de los productos, sin incluir el envío.</p>
+                <p>Solo aplica a los pagos en línea con Apple Pay, Google Pay o Mercado Pago. Se calcula sobre los productos, sin incluir el envío.</p>
                 <p>Gracias por ayudarnos a mantener este servicio disponible para ti. 🌭</p>
               </div>
             </Dialog.Description>

@@ -5,6 +5,9 @@
  */
 export type Fulfillment = "pickup" | "delivery";
 
+/** "cash" en la base indica pago al recibir, en efectivo o con terminal física. */
+export type PaymentMethod = "cash" | "online";
+
 export const SERVICE_FEE_PERCENT = 6.5;
 const SERVICE_BASIS_POINTS = SERVICE_FEE_PERCENT * 100;
 export const FREE_DELIVERY_THRESHOLD = 200;
@@ -16,9 +19,9 @@ export function deliveryFeeFor(subtotal: number, mode: Fulfillment): number {
 }
 
 /** Los tres importes se suman en centavos. Sólo se redondea el cargo del pedido completo. */
-export function computeTotals(subtotal: number, mode: Fulfillment) {
+export function computeTotals(subtotal: number, mode: Fulfillment, method: PaymentMethod) {
   const products = Math.round(subtotal * 100);
-  const service = Math.round((products * SERVICE_BASIS_POINTS) / 10_000);
+  const service = method === "online" ? Math.round((products * SERVICE_BASIS_POINTS) / 10_000) : 0;
   const deliveryFee = deliveryFeeFor(products / 100, mode);
   return {
     subtotal: products / 100,

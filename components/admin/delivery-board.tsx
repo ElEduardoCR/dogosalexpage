@@ -32,6 +32,7 @@ const STATUS_COLOR: Record<WebOrderStatus, string> = {
 };
 
 type Tab = "delivery" | "pickup" | "all";
+type CollectionMethod = "cash" | "card";
 type Action = "start_route" | "delivered" | "cancel" | "send_to_kitchen";
 
 export function mapsUrl(o: Pick<BackofficeOrder, "lat" | "lng" | "addressText">): string {
@@ -71,16 +72,21 @@ export function DeliveryBoard() {
     return () => clearInterval(t);
   }, [load]);
 
-  const act = async (o: BackofficeOrder, action: Action) => {
+  const act = async (o: BackofficeOrder, action: Action, collectionMethod?: CollectionMethod) => {
     if (action === "start_route" && o.status !== "ready" && !confirm("Cocina aún no lo marca como listo. ¿Iniciar viaje de todos modos?")) return;
-    if (
-      action === "delivered" && o.paymentMethod === "cash" && o.paymentStatus !== "paid" &&
-      !confirm(
-        o.deliveryFee > 0
-          ? `¿Ya cobraste ${formatMXN(o.total)} en efectivo?\n\n${formatMXN(o.total - o.deliveryFee)} van a caja y ${formatMXN(o.deliveryFee)} de envío son tuyos.`
-          : `¿Ya cobraste ${formatMXN(o.total)} en efectivo?`,
-      )
-    ) return;
+    if (action === "delivered" && o.paymentMethod === "cash" && o.paymentStatus !== "paid") {
+      if (!collectionMethod) return;
+      const card = collectionMethod === "card";
+      const shipping = o.deliveryFee > 0
+        ? card
+          ? `El negocio te entrega ${formatMXN(o.deliveryFee)} por el envío.`
+          : `${formatMXN(o.total - o.deliveryFee)} van a caja y ${formatMXN(o.deliveryFee)} son del repartidor.`
+        : "";
+      const prompt = card
+        ? `¿La terminal ya aprobó el cobro de ${formatMXN(o.total)}? Este botón solo registra el pago.`
+        : `¿Ya recibiste ${formatMXN(o.total)} en efectivo?`;
+      if (!confirm([prompt, shipping].filter(Boolean).join("\n\n"))) return;
+    }
     if (action === "cancel" && !confirm("¿Cancelar este pedido sin pagar?")) return;
     if (action === "send_to_kitchen" && !confirm("¿Ya hablaste con el cliente? El pedido entra a cocina ahora.")) return;
     setBusyId(o.id);
@@ -88,7 +94,7 @@ export function DeliveryBoard() {
       const res = await fetch(`/api/admin/orders/${o.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, collectionMethod }),
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error);
@@ -205,7 +211,7 @@ function OrderCard({
 }: {
   o: BackofficeOrder;
   busy: boolean;
-  onAct: (o: BackofficeOrder, a: Action) => void;
+  onAct: (o: BackofficeOrder, a: Action, collectionMethod?: CollectionMethod) => void;
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(!compact);
@@ -219,6 +225,7 @@ function OrderCard({
     o.sentToPos &&
     ((o.fulfillment === "delivery" && o.status === "on_the_way") ||
       (o.fulfillment === "pickup" && ["received", "preparing", "ready"].includes(o.status)));
+  const needsCollection = o.paymentMethod === "cash" && o.paymentStatus !== "paid";
   const canSendToKitchen = o.paymentStatus === "paid" && !o.sentToPos && o.status !== "delivered";
   const fullAddress = [o.addressText, o.addressRefs].filter(Boolean).join(" · ");
 
@@ -317,8 +324,8 @@ function OrderCard({
             <div className="flex items-center justify-between font-bold">
               <span>
                 {o.paymentStatus === "paid"
-                  ? o.paymentMethod === "online" ? "Pagado en línea" : "Pagado"
-                  : o.paymentMethod === "online" ? "Pago en línea pendiente" : "Cobrar en efectivo"}
+                  ? o.paymentMethod === "online" ? "Pagado en línea" : o.posMethod === "card" ? "Pagado con terminal" : "Pagado"
+                  : o.paymentMethod === "online" ? "Pago en línea pendiente" : o.partialPayment ? "Abono en caja" : "Pago al recibir"}
               </span>
               <span className="font-display text-2xl">{formatMXN(o.total)}</span>
             </div>
@@ -333,15 +340,16 @@ function OrderCard({
                     <span>Envío del repartidor</span>
                     <span>{o.deliveryFee > 0 ? formatMXN(o.deliveryFee) : "Gratis"}</span>
                   </div>
-                  {o.deliveryFee > 0 && o.paymentMethod === "cash" && (
+                  {o.deliveryFee > 0 && o.paymentMethod === "cash" && !o.partialPayment && o.posMethod !== "card" && (
                     <div className="flex justify-between border-t border-current/20 pt-1 font-bold">
                       <span>A caja</span><span>{formatMXN(o.total - o.deliveryFee)}</span>
                     </div>
                   )}
-                  {o.paymentMethod === "online" && o.paymentStatus === "paid" && (
+                  {o.paymentStatus === "paid" && (
                     <p className="mt-2 border-t border-current/20 pt-2 text-sm font-bold">
-                      No cobres al cliente. Ya pagó el pedido.
-                      {o.deliveryFee > 0 && ` El negocio te paga ${formatMXN(o.deliveryFee)} por el envío.`}
+                      El pedido ya está pagado. No vuelvas a cobrarlo.
+                      {o.deliveryFee > 0 && (o.paymentMethod === "online" || o.posMethod === "card")
+                        && ` El negocio te paga ${formatMXN(o.deliveryFee)} por el envío.`}
                     </p>
                   )}
                 </>
@@ -378,7 +386,31 @@ function OrderCard({
                   <Bike className="h-5 w-5" /> Iniciar viaje
                 </button>
               )}
-              {canDeliver && (
+              {canDeliver && needsCollection && (
+                o.partialPayment ? (
+                  <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+                    Hay un pago parcial. Completa el cobro en caja antes de marcar la entrega.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-center text-sm font-semibold">Registrar pago y marcar como {o.fulfillment === "delivery" ? "entregado" : "recogido"}</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(["cash", "card"] as const).map((method) => (
+                        <button
+                          key={method}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onAct(o, "delivered", method)}
+                          className="min-h-12 rounded-full bg-green-700 px-3 py-3 text-sm font-semibold text-white disabled:opacity-50"
+                        >
+                          {method === "cash" ? "Efectivo" : "Terminal"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              )}
+              {canDeliver && !needsCollection && (
                 <button
                   type="button"
                   disabled={busy}
